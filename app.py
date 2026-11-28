@@ -17,7 +17,9 @@ st.set_page_config(
 )
 
 # --- BULUT SUNUCU ADRESİ ---
-CLOUD_SERVER_URL = "https://senin-sunucun.onrender.com/chat"  # Kendi sunucu adresinle değiştir
+# Yerel test için: "http://127.0.0.1:8000/chat"
+# Canlı sunucu için: "https://senin-sunucun.onrender.com/chat"
+CLOUD_SERVER_URL = "http://127.0.0.1:8000/chat"
 
 # --- ÇOKLU SOHBET (CHAT SESSIONS) YÖNETİMİ ---
 if "sessions" not in st.session_state:
