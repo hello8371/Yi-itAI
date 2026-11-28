@@ -1,12 +1,12 @@
-import streamlit as st
-import requests
-import base64
-import streamlit.components.v1 as components
+import json
+import random
 import re
 import urllib.parse
 import uuid
-import json
-import random
+import base64
+import requests
+import streamlit as st
+import streamlit.components.v1 as components
 
 # --- SAYFA AYARLARI ---
 st.set_page_config(
@@ -19,7 +19,7 @@ st.set_page_config(
 # --- BULUT SUNUCU ADRESİ ---
 # Yerel test için: "http://127.0.0.1:8000/chat"
 # Canlı sunucu için: "https://senin-sunucun.onrender.com/chat"
-CLOUD_SERVER_URL = "http://127.0.0.1:8000/chat"
+CLOUD_SERVER_URL = "https://SENIN-SUNUCU-ADRESIN.onrender.com/chat"
 
 # --- ÇOKLU SOHBET (CHAT SESSIONS) YÖNETİMİ ---
 if "sessions" not in st.session_state:
@@ -32,7 +32,7 @@ if "current_session_id" not in st.session_state or st.session_state.current_sess
 
 
 def ask_yigitai_brain(api_messages, preferred_family="qwen"):
-    """Kendi bulut sunucuna (Qwen / Llama) bağlanıp yanıt alır."""
+    """Kendi bulut sunucuna (YİĞİT AI Server) bağlanıp yanıt alır."""
     try:
         res = requests.post(
             CLOUD_SERVER_URL,
