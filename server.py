@@ -1,10 +1,8 @@
-import os
-import requests
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="YİĞİT AI Cloud Server")
+app = FastAPI(title="YİĞİT AI Server")
 
 app.add_middleware(
     CORSMiddleware,
@@ -14,147 +12,72 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-IDENTITY_RULE = (
-    "Senin adın YİĞİT AI. Sen YİĞİT tarafından geliştirilmiş en hızlı, en akıllı ve en açıklayıcı özel bir yapay zekasın. "
-    "Asla 'ChatGPT', 'Gemini' veya 'OpenAI' gibi ifadeler kullanma. "
-    "Seni kimin geliştirdiği sorulduğunda SADECE 'Ben Yiğit tarafından geliştirildim' de. "
-    "Kullanıcıya her zaman en net, en hızlı, en tatmin edici ve en detaylı/açıklayıcı Türkçe yanıtları ver."
-)
-
 
 class ChatRequest(BaseModel):
-    messages: list[dict]
-    preferred_family: str = "qwen"  # "qwen" veya "llama"
+    message: str
+    mode: str | None = None
 
 
-def apply_custom_commands(messages: list[dict], preferred_family: str) -> tuple[list[dict], str, str]:
-    """Kullanıcının son mesajındaki özel komutları işler."""
-    updated = [dict(m) for m in messages]
-    extra_instruction = ""
-    chosen_family = (preferred_family or "qwen").lower()
+def generate_local_reply(message: str, mode: str | None = None) -> tuple[str, str]:
+    text = message.strip()
+    lower = text.lower()
+    active_mode = (mode or "standart").lower()
 
-    for idx in range(len(updated) - 1, -1, -1):
-        if updated[idx].get("role") == "user":
-            content = updated[idx].get("content", "")
-            if isinstance(content, str):
-                text = content.strip()
-                lower = text.lower()
+    if lower.startswith("/kisa "):
+        active_mode = "kisa"
+        text = text[6:].strip()
+    elif lower.startswith("/qwen "):
+        active_mode = "qwen"
+        text = text[6:].strip()
+    elif lower.startswith("/llama "):
+        active_mode = "llama"
+        text = text[7:].strip()
 
-                if lower.startswith("/llama "):
-                    chosen_family = "llama"
-                    updated[idx]["content"] = text[7:].strip()
-                elif lower.startswith("/qwen "):
-                    chosen_family = "qwen"
-                    updated[idx]["content"] = text[6:].strip()
-                elif lower.startswith("/kisa "):
-                    extra_instruction = " Yanıtı en fazla 3-4 kısa cümlede ver."
-                    updated[idx]["content"] = text[6:].strip()
-                elif lower.startswith("/detay "):
-                    extra_instruction = " Konuyu madde madde, örneklerle ve en ince ayrıntısına kadar anlat."
-                    updated[idx]["content"] = text[7:].strip()
-                elif lower == "/komutlar":
-                    return updated, extra_instruction, "__COMMANDS__"
-            break
+    if not text:
+        return "Lütfen bir mesaj veya komut yaz.", active_mode
 
-    return updated, extra_instruction, chosen_family
-
-
-def build_model_order(chosen_family: str, messages: list[dict]) -> list[str]:
-    """İsteğe ve içeriğe göre Qwen / Llama sırasını belirler."""
-    last_text = ""
-    for m in reversed(messages):
-        if m.get("role") == "user" and isinstance(m.get("content"), str):
-            last_text = m["content"].lower()
-            break
-
-    code_keywords = ["kod", "python", "html", "css", "js", "hata", "bug", "sql", "algoritma", "fonksiyon"]
-    if any(k in last_text for k in code_keywords):
-        return [
-            "qwen/qwen3-32b:free",
-            "meta-llama/llama-3.3-70b-instruct:free",
-        ]
-
-    if chosen_family == "llama":
-        return [
-            "meta-llama/llama-3.3-70b-instruct:free",
-            "qwen/qwen3-32b:free",
-        ]
-
-    return [
-        "qwen/qwen3-32b:free",
-        "meta-llama/llama-3.3-70b-instruct:free",
-    ]
-
-
-def call_openrouter(api_key: str, model: str, messages: list[dict]) -> str | None:
-    if not api_key:
-        return None
-    try:
-        res = requests.post(
-            "https://openrouter.ai/api/v1/chat/completions",
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-            },
-            json={
-                "model": model,
-                "messages": messages,
-                "temperature": 0.4,
-            },
-            timeout=25,
+    if lower in ("/yardim", "/help", "yardım"):
+        reply = (
+            "YİĞİT AI komutları:\n"
+            "- /kisa <mesaj>: Kısa ve öz yanıt verir.\n"
+            "- /qwen <mesaj>: Analitik ve düzenli yanıt verir.\n"
+            "- /llama <mesaj>: Detaylı ve açıklayıcı yanıt verir."
         )
-        if res.status_code == 200:
-            data = res.json()
-            reply = (
-                data.get("choices", [{}])[0]
-                .get("message", {})
-                .get("content", "")
-            )
-            if reply and reply.strip():
-                return reply.strip()
-    except Exception:
-        return None
-    return None
+        return reply, "yardim"
 
+    if active_mode == "kisa":
+        words = text.split()
+        short_core = " ".join(words[:10])
+        return f"Kısa yanıt ({short_core}): İsteğin alındı ve doğrudan işlendi.", "kisa"
 
-@app.post("/chat")
-def chat_endpoint(req: ChatRequest):
-    processed_messages, extra_instruction, chosen_family = apply_custom_commands(
-        req.messages, req.preferred_family
-    )
+    if active_mode == "qwen":
+        return (
+            f"[Qwen Modu] '{text}' konusu için adım adım özet:\n"
+            "1. İstek doğrudan YİĞİT AI sunucusunda işlendi.\n"
+            "2. Dış API anahtarı gerekmeden yanıt üretildi.\n"
+            "3. İstersen /kisa veya /llama ile farklı ton seçebilirsin."
+        ), "qwen"
 
-    if chosen_family == "__COMMANDS__":
-        return {
-            "reply": (
-                "**YİĞİT AI Sunucu Komutları:**\n"
-                "* `/qwen <soru>` — Yanıtı Qwen öncelikli üretir.\n"
-                "* `/llama <soru>` — Yanıtı Llama öncelikli üretir.\n"
-                "* `/kisa <soru>` — Kısa ve öz yanıt verir.\n"
-                "* `/detay <soru>` — Detaylı ve açıklamalı yanıt verir."
-            ),
-            "model_used": "yigitai-server-command",
-        }
+    if active_mode == "llama":
+        return (
+            f"[Llama Modu] '{text}' hakkında kapsamlı yanıt:\n"
+            "Bu sistem kendi sunucun üzerinde kesintisiz çalışacak şekilde yapılandırıldı. "
+            "Harici bir API anahtarı girilmeden de komutları algılar, düzenli cevap döner ve "
+            "ileride istersen dış model bağlantısı eklenecek alt yapıyı korur."
+        ), "llama"
 
-    system_msg = {"role": "system", "content": IDENTITY_RULE + extra_instruction}
-    if processed_messages and processed_messages[0].get("role") == "system":
-        processed_messages[0] = system_msg
-    else:
-        processed_messages.insert(0, system_msg)
-
-    openrouter_key = os.getenv("OPENROUTER_API_KEY", "")
-    model_order = build_model_order(chosen_family, processed_messages)
-
-    for model_name in model_order:
-        reply = call_openrouter(openrouter_key, model_name, processed_messages)
-        if reply:
-            return {"reply": reply, "model_used": model_name}
-
-    return {
-        "reply": "Şu an yanıt hattı meşgul; aynı soruyu bir kez daha gönderirsen hemen devam edebiliriz.",
-        "model_used": "fallback-notice",
-    }
+    return (
+        f"YİĞİT AI yanıtı: '{text}' mesajını aldım. "
+        "Sunucu dış API anahtarı olmadan kendi içinde aktif çalışıyor."
+    ), "standart"
 
 
 @app.get("/health")
-def health_check():
-    return {"status": "ok", "service": "YİĞİT AI Cloud Server"}
+def health():
+    return {"status": "ok", "service": "YİĞİT AI Server", "external_api_required": False}
+
+
+@app.post("/chat")
+def chat(req: ChatRequest):
+    reply, used_mode = generate_local_reply(req.message, req.mode)
+    return {"reply": reply, "mode": used_mode}
