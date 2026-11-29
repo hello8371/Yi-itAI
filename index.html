@@ -9,17 +9,18 @@
     .top { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; background: #161b22; border-bottom: 1px solid #2e3744; }
     .btn { padding: 8px 12px; border-radius: 8px; border: 1px solid #2e3744; background: #1f2630; color: #fff; cursor: pointer; font-weight: 600; }
     .btn-blue { background: #3b82f6; border-color: #3b82f6; }
-    .menu { display: none; position: fixed; top: 0; left: 0; width: 270px; height: 100%; background: #161b22; border-right: 1px solid #2e3744; padding: 16px; z-index: 30; overflow-y: auto; }
+    .menu { display: none; position: fixed; top: 0; left: 0; width: 275px; height: 100%; background: #161b22; border-right: 1px solid #2e3744; padding: 16px; z-index: 30; overflow-y: auto; }
     .menu.open { display: block; }
     .hero { text-align: center; padding: 18px 12px; border-bottom: 1px solid #2e3744; }
-    .chat { max-width: 820px; margin: 0 auto; padding: 16px 16px 90px; display: flex; flex-direction: column; gap: 12px; }
-    .msg { padding: 12px 14px; border-radius: 10px; border: 1px solid #2e3744; background: #1f2630; white-space: pre-line; }
+    .chat { max-width: 820px; margin: 0 auto; padding: 16px 16px 100px; display: flex; flex-direction: column; gap: 12px; }
+    .msg { padding: 12px 14px; border-radius: 10px; border: 1px solid #2e3744; background: #1f2630; white-space: pre-line; word-break: break-word; }
     .msg.user { background: #1b2838; align-self: flex-end; max-width: 85%; }
     .msg img { max-width: 100%; border-radius: 8px; margin-bottom: 8px; display: block; }
     .bar { position: fixed; bottom: 0; left: 0; right: 0; background: #161b22; border-top: 1px solid #2e3744; padding: 10px; }
-    .form { max-width: 820px; margin: 0 auto; display: flex; gap: 8px; }
-    .inp { flex: 1; padding: 11px 12px; border-radius: 8px; border: 1px solid #2e3744; background: #1f2630; color: #fff; }
-    select, .full-btn { width: 100%; padding: 9px 10px; margin-top: 8px; border-radius: 8px; border: 1px solid #2e3744; background: #1f2630; color: #fff; }
+    .form { max-width: 820px; margin: 0 auto; display: flex; gap: 8px; align-items: center; }
+    .inp { flex: 1; padding: 11px 12px; border-radius: 8px; border: 1px solid #2e3744; background: #1f2630; color: #fff; min-width: 0; }
+    select, .full-btn { width: 100%; padding: 9px 10px; margin-top: 8px; border-radius: 8px; border: 1px solid #2e3744; background: #1f2630; color: #fff; box-sizing: border-box; }
+    .file-note { max-width: 820px; margin: 0 auto 6px; font-size: 12px; color: #9aa0a6; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
   </style>
 </head>
 <body>
@@ -39,14 +40,14 @@
       <option value="🌍 Çeviri & Dil">🌍 Çeviri & Dil</option>
     </select>
     <select id="modelSel">
-      <option value="Qwen">Qwen Öncelikli</option>
-      <option value="Llama">Llama Öncelikli</option>
+      <option value="AIyiğitQM">AIyiğitQM</option>
+      <option value="Llama YİĞİTssMODEL3">Llama YİĞİTssMODEL3</option>
     </select>
   </aside>
 
   <div class="top">
     <button id="openBtn" type="button" class="btn">☰ Menü</button>
-    <span id="badge" style="font-size:13px;color:#9aa0a6;">Genel Sohbet · Qwen</span>
+    <span id="badge" style="font-size:13px;color:#9aa0a6;">Genel Sohbet · AIyiğitQM</span>
   </div>
 
   <div class="hero">
@@ -57,14 +58,21 @@
   <main id="chatBox" class="chat"></main>
 
   <div class="bar">
+    <div id="fileBar" class="file-note" style="display:none;">
+      <span id="fileInfo"></span>
+      <button id="clearFileBtn" type="button" class="btn" style="padding:4px 8px;font-size:11px;">Dosyayı Kaldır</button>
+    </div>
     <form id="sendForm" class="form">
+      <input id="fileInp" type="file" accept=".txt,.md,.csv,.json,.html,.css,.js,.py,.xml,.log" style="display:none;" />
+      <button id="fileBtn" type="button" class="btn" title="Dosya Yükle">📎</button>
       <input id="msgInp" class="inp" type="text" placeholder="YİĞİT AI'ya bir soru sorun..." required />
       <button type="submit" class="btn btn-blue">Gönder</button>
     </form>
   </div>
 
   <script>
-    const KEY = "yigitai_v2";
+    const KEY = "yigitai_v3";
+    let attachedFile = null;
     let db = JSON.parse(localStorage.getItem(KEY) || "null");
     if (!db || !db.list || !db.list.length) {
       const id = "c_" + Date.now();
@@ -73,12 +81,18 @@
     const save = () => localStorage.setItem(KEY, JSON.stringify(db));
     const cur = () => db.list.find(x => x.id === db.active) || db.list[0];
 
-    function replyFor(q, mode, model) {
+    function replyFor(q, mode, model, fileObj) {
       const low = q.toLowerCase();
       if (low.includes("seni kim yaptı") || low.includes("kim geliştirdi") || low.includes("sen kimsin")) {
         return "Ben Yiğit tarafından geliştirildim. Tamamen ücretsiz %100 güvenli hep güncellenir.";
       }
-      return `💎 YİĞİT AI · ${model} (${mode})\n\n"${q}" mesajını aldım. Tarayıcı üzerinden doğrudan yanıt üretiliyor.`;
+      let extra = "";
+      if (fileObj) {
+        const lines = fileObj.content.split(/\r?\n/).filter(Boolean).length;
+        const preview = fileObj.content.slice(0, 240).trim();
+        extra = `\n\n📎 Yüklenen Dosya: ${fileObj.name} (${lines} satır)\nÖzet/İçerik başlangıcı:\n${preview}${fileObj.content.length > 240 ? "..." : ""}`;
+      }
+      return `💎 YİĞİT AI · ${model} (${mode})\n\n"${q}" mesajını aldım. Tarayıcı üzerinden doğrudan yanıt üretiliyor.${extra}`;
     }
 
     function imgFor(q, mode) {
@@ -89,6 +103,18 @@
         return `https://image.pollinations.ai/prompt/${encodeURIComponent("masterpiece, detailed, " + clean)}?width=1024&height=576&model=flux&seed=${seed}&nologo=true`;
       }
       return null;
+    }
+
+    function updateFileBar() {
+      const bar = document.getElementById("fileBar");
+      const info = document.getElementById("fileInfo");
+      if (attachedFile) {
+        info.textContent = `Ekli dosya: ${attachedFile.name}`;
+        bar.style.display = "flex";
+      } else {
+        info.textContent = "";
+        bar.style.display = "none";
+      }
     }
 
     function drawAll() {
@@ -116,7 +142,7 @@
       if (!s.msgs.length) {
         const w = document.createElement("div");
         w.className = "msg";
-        w.textContent = 'Merhaba! Aşağıdan soru sorabilir veya "bir uzay gemisi çiz" yazabilirsin.';
+        w.textContent = 'Merhaba! Aşağıdan soru sorabilir, 📎 ile dosya ekleyebilir veya "bir uzay gemisi çiz" yazabilirsin.';
         chatBox.appendChild(w);
         return;
       }
@@ -167,6 +193,23 @@
     document.getElementById("modeSel").onchange = drawAll;
     document.getElementById("modelSel").onchange = drawAll;
 
+    document.getElementById("fileBtn").onclick = () => document.getElementById("fileInp").click();
+    document.getElementById("fileInp").onchange = e => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        attachedFile = { name: file.name, content: String(reader.result || "") };
+        updateFileBar();
+      };
+      reader.readAsText(file);
+    };
+    document.getElementById("clearFileBtn").onclick = () => {
+      attachedFile = null;
+      document.getElementById("fileInp").value = "";
+      updateFileBar();
+    };
+
     document.getElementById("sendForm").onsubmit = e => {
       e.preventDefault();
       const inp = document.getElementById("msgInp");
@@ -174,15 +217,20 @@
       if (!q) return;
       const s = cur();
       if (!s.msgs.length) s.title = q.slice(0, 20);
-      s.msgs.push({ role: "user", text: q });
+      const userLine = attachedFile ? `${q}\n[Dosya: ${attachedFile.name}]` : q;
+      s.msgs.push({ role: "user", text: userLine });
       const mode = document.getElementById("modeSel").value;
       const model = document.getElementById("modelSel").value;
-      s.msgs.push({ role: "bot", text: replyFor(q, mode, model), img: imgFor(q, mode) });
+      s.msgs.push({ role: "bot", text: replyFor(q, mode, model, attachedFile), img: imgFor(q, mode) });
       inp.value = "";
+      attachedFile = null;
+      document.getElementById("fileInp").value = "";
+      updateFileBar();
       save();
       drawAll();
     };
 
+    updateFileBar();
     drawAll();
   </script>
 </body>
