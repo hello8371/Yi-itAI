@@ -36,4 +36,154 @@
       <option value="🎨 Görsel Tasarım & Çizim">🎨 Görsel Tasarım & Çizim</option>
       <option value="💻 Yazılım & Kodlama">💻 Yazılım & Kodlama</option>
       <option value="🧠 Derin Analiz">🧠 Derin Analiz</option>
-      <option value="🌍 Çeviri & Dil">🌍 Çeviri & Dil</option
+      <option value="🌍 Çeviri & Dil">🌍 Çeviri & Dil</option>
+    </select>
+    <select id="modelSel">
+      <option value="Qwen">Qwen Öncelikli</option>
+      <option value="Llama">Llama Öncelikli</option>
+    </select>
+  </aside>
+
+  <div class="top">
+    <button id="openBtn" type="button" class="btn">☰ Menü</button>
+    <span id="badge" style="font-size:13px;color:#9aa0a6;">Genel Sohbet · Qwen</span>
+  </div>
+
+  <div class="hero">
+    <h1 style="margin:0;">💎 YİĞİT AI</h1>
+    <div style="font-size:13px;color:#9aa0a6;margin-top:4px;">Tamamen ücretsiz %100 güvenli hep güncellenir</div>
+  </div>
+
+  <main id="chatBox" class="chat"></main>
+
+  <div class="bar">
+    <form id="sendForm" class="form">
+      <input id="msgInp" class="inp" type="text" placeholder="YİĞİT AI'ya bir soru sorun..." required />
+      <button type="submit" class="btn btn-blue">Gönder</button>
+    </form>
+  </div>
+
+  <script>
+    const KEY = "yigitai_v2";
+    let db = JSON.parse(localStorage.getItem(KEY) || "null");
+    if (!db || !db.list || !db.list.length) {
+      const id = "c_" + Date.now();
+      db = { active: id, list: [{ id, title: "Yeni Sohbet", msgs: [] }] };
+    }
+    const save = () => localStorage.setItem(KEY, JSON.stringify(db));
+    const cur = () => db.list.find(x => x.id === db.active) || db.list[0];
+
+    function replyFor(q, mode, model) {
+      const low = q.toLowerCase();
+      if (low.includes("seni kim yaptı") || low.includes("kim geliştirdi") || low.includes("sen kimsin")) {
+        return "Ben Yiğit tarafından geliştirildim. Tamamen ücretsiz %100 güvenli hep güncellenir.";
+      }
+      return `💎 YİĞİT AI · ${model} (${mode})\n\n"${q}" mesajını aldım. Tarayıcı üzerinden doğrudan yanıt üretiliyor.`;
+    }
+
+    function imgFor(q, mode) {
+      const low = q.toLowerCase();
+      if (low.includes("çiz") || low.includes("resim") || low.includes("görsel") || mode.includes("Çizim")) {
+        const clean = q.replace(/çiz|resim|görsel|bir|bana|lütfen/gi, "").trim() || q;
+        const seed = Math.floor(Math.random() * 999999) + 1;
+        return `https://image.pollinations.ai/prompt/${encodeURIComponent("masterpiece, detailed, " + clean)}?width=1024&height=576&model=flux&seed=${seed}&nologo=true`;
+      }
+      return null;
+    }
+
+    function drawAll() {
+      const s = cur();
+      document.getElementById("badge").textContent = `${document.getElementById("modeSel").value} · ${document.getElementById("modelSel").value}`;
+
+      const sessBox = document.getElementById("sessionBox");
+      sessBox.innerHTML = "";
+      db.list.forEach(item => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "full-btn";
+        b.textContent = (item.id === s.id ? "▶ " : "") + item.title;
+        b.onclick = () => {
+          db.active = item.id;
+          save();
+          drawAll();
+          document.getElementById("sideMenu").classList.remove("open");
+        };
+        sessBox.appendChild(b);
+      });
+
+      const chatBox = document.getElementById("chatBox");
+      chatBox.innerHTML = "";
+      if (!s.msgs.length) {
+        const w = document.createElement("div");
+        w.className = "msg";
+        w.textContent = 'Merhaba! Aşağıdan soru sorabilir veya "bir uzay gemisi çiz" yazabilirsin.';
+        chatBox.appendChild(w);
+        return;
+      }
+
+      s.msgs.forEach(m => {
+        const d = document.createElement("div");
+        d.className = "msg" + (m.role === "user" ? " user" : "");
+        if (m.img) {
+          const im = document.createElement("img");
+          im.src = m.img;
+          im.alt = "YİĞİT AI Görsel";
+          d.appendChild(im);
+        }
+        const t = document.createElement("div");
+        t.textContent = m.text;
+        d.appendChild(t);
+        if (m.role === "bot") {
+          const v = document.createElement("button");
+          v.type = "button";
+          v.className = "btn";
+          v.style.marginTop = "8px";
+          v.textContent = "🔊 Sesli Oku";
+          v.onclick = () => {
+            if ("speechSynthesis" in window) {
+              window.speechSynthesis.cancel();
+              const u = new SpeechSynthesisUtterance(m.text);
+              u.lang = "tr-TR";
+              window.speechSynthesis.speak(u);
+            }
+          };
+          d.appendChild(v);
+        }
+        chatBox.appendChild(d);
+      });
+      window.scrollTo(0, document.body.scrollHeight);
+    }
+
+    document.getElementById("openBtn").onclick = () => document.getElementById("sideMenu").classList.add("open");
+    document.getElementById("closeBtn").onclick = () => document.getElementById("sideMenu").classList.remove("open");
+    document.getElementById("newChatBtn").onclick = () => {
+      const id = "c_" + Date.now();
+      db.list.unshift({ id, title: "Yeni Sohbet", msgs: [] });
+      db.active = id;
+      save();
+      drawAll();
+      document.getElementById("sideMenu").classList.remove("open");
+    };
+    document.getElementById("modeSel").onchange = drawAll;
+    document.getElementById("modelSel").onchange = drawAll;
+
+    document.getElementById("sendForm").onsubmit = e => {
+      e.preventDefault();
+      const inp = document.getElementById("msgInp");
+      const q = inp.value.trim();
+      if (!q) return;
+      const s = cur();
+      if (!s.msgs.length) s.title = q.slice(0, 20);
+      s.msgs.push({ role: "user", text: q });
+      const mode = document.getElementById("modeSel").value;
+      const model = document.getElementById("modelSel").value;
+      s.msgs.push({ role: "bot", text: replyFor(q, mode, model), img: imgFor(q, mode) });
+      inp.value = "";
+      save();
+      drawAll();
+    };
+
+    drawAll();
+  </script>
+</body>
+</html>
