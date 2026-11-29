@@ -18,9 +18,9 @@ body { margin: 0; font-family: sans-serif; background: #0e1117; color: #f0f6fc; 
 .bar { position: fixed; bottom: 0; left: 0; right: 0; background: #161b22; border-top: 1px solid #2e3744; padding: 10px; z-index: 15; }
 .form { max-width: 820px; margin: 0 auto; display: flex; gap: 8px; }
 .inp { flex: 1; padding: 11px 12px; border-radius: 8px; border: 1px solid #2e3744; background: #1f2630; color: #fff; min-width: 0; }
-select, .full-btn, input[type="file"], input[type="password"], input[type="text"].cfg { width: 100%; padding: 9px 10px; margin-top: 6px; border-radius: 8px; border: 1px solid #2e3744; background: #1f2630; color: #fff; box-sizing: border-box; }
+select, .full-btn, input[type="file"], input[type="url"].cfg { width: 100%; padding: 9px 10px; margin-top: 6px; border-radius: 8px; border: 1px solid #2e3744; background: #1f2630; color: #fff; box-sizing: border-box; }
 .lbl { margin-top: 12px; font-size: 12px; color: #9aa0a6; font-weight: 600; }
-.status { font-size: 11px; color: #9aa0a6; margin-top: 4px; }
+.status { font-size: 11px; color: #9aa0a6; margin-top: 4px; word-break: break-all; }
 .sess-row { display: flex; gap: 6px; align-items: center; margin-top: 6px; }
 .sess-row .full-btn { margin-top: 0; flex: 1; text-align: left; }
 </style>
@@ -31,7 +31,7 @@ select, .full-btn, input[type="file"], input[type="password"], input[type="text"
 <button id="closeBtn" type="button" class="btn">✕ Kapat</button>
 </div>
 <h2 style="margin:10px 0 4px;">💎 YİĞİT AI</h2>
-<div style="font-size:12px;color:#9aa0a6;">Groq hariç tüm servislerle uyumlu</div>
+<div style="font-size:12px;color:#9aa0a6;">Kendi bulutuna doğrudan istek · API anahtarsız</div>
 <button id="newChatBtn" type="button" class="full-btn btn-blue">➕ Yeni Sohbet Başlat</button>
 <div id="sessionBox" style="margin-top:12px;"></div>
 
@@ -50,22 +50,10 @@ select, .full-btn, input[type="file"], input[type="password"], input[type="text"
 <option value="YİĞİTssMODEL3">YİĞİTssMODEL3</option>
 </select>
 
-<div class="lbl">Servis Seçimi (Groq Hariç)</div>
-<select id="providerSel">
-<option value="openrouter">OpenRouter</option>
-<option value="huggingface">Hugging Face</option>
-<option value="mistral">Mistral AI</option>
-<option value="deepseek">DeepSeek</option>
-<option value="custom">Özel Uç Nokta</option>
-</select>
-
-<div class="lbl">API Uç Noktası</div>
-<input id="endpointInp" class="cfg" type="text" placeholder="https://openrouter.ai/api/v1/chat/completions" />
-
-<div class="lbl">API Anahtarı</div>
-<input id="apiKeyInp" type="password" placeholder="API anahtarını gir..." />
-<button id="saveCfgBtn" type="button" class="full-btn">Bağlantı Ayarını Kaydet</button>
-<div id="cfgStatus" class="status"></div>
+<div class="lbl">Bulut Sunucu Adresim (URL)</div>
+<input id="cloudUrlInp" class="cfg" type="url" placeholder="https://senin-bulut-adresin.example/chat" />
+<button id="saveCloudBtn" type="button" class="full-btn">Bulut Adresini Kaydet</button>
+<div id="cloudStatus" class="status"></div>
 
 <div class="lbl">Dosya Yükleme</div>
 <input id="fileBox" type="file" />
@@ -79,154 +67,104 @@ select, .full-btn, input[type="file"], input[type="password"], input[type="text"
 
 <div class="hero">
 <h1 style="margin:0;">💎 YİĞİT AI</h1>
-<div style="font-size:13px;color:#9aa0a6;margin-top:4px;">Groq hariç seçili servis üzerinden yanıt sistemi</div>
+<div style="font-size:13px;color:#9aa0a6;margin-top:4px;">Kendi bulutuna bağlı · API anahtarsız yanıt sistemi</div>
 </div>
 
 <main id="chatBox" class="chat"></main>
 
 <div class="bar">
 <form id="sendForm" class="form">
-<input id="msgInp" class="inp" type="text" placeholder="YİĞİT AI'ya bir soru sorun..." required />
+<input id="msgInp" class="inp" type="text" placeholder="Bulutuna göndermek istediğin mesajı yaz..." required />
 <button type="submit" class="btn btn-blue">Gönder</button>
 </form>
 </div>
 
 <script>
-const KEY = "yigitai_non_groq_v1";
-const CFG_KEY = "yigitai_non_groq_cfg_v1";
+const CHAT_KEY = "yigitai_mycloud_chats_v1";
+const CLOUD_URL_KEY = "yigitai_mycloud_url_v1";
 
-const PROVIDER_DEFAULTS = {
-  openrouter: {
-    endpoint: "https://openrouter.ai/api/v1/chat/completions",
-    models: {
-      "AIyiğitQM": "qwen/qwen-2.5-72b-instruct:free",
-      "YİĞİTssMODEL3": "meta-llama/llama-3.3-70b-instruct:free"
-    }
-  },
-  huggingface: {
-    endpoint: "https://router.huggingface.co/v1/chat/completions",
-    models: {
-      "AIyiğitQM": "Qwen/Qwen2.5-72B-Instruct",
-      "YİĞİTssMODEL3": "meta-llama/Llama-3.3-70B-Instruct"
-    }
-  },
-  mistral: {
-    endpoint: "https://api.mistral.ai/v1/chat/completions",
-    models: {
-      "AIyiğitQM": "open-mistral-nemo",
-      "YİĞİTssMODEL3": "mistral-small-latest"
-    }
-  },
-  deepseek: {
-    endpoint: "https://api.deepseek.com/chat/completions",
-    models: {
-      "AIyiğitQM": "deepseek-chat",
-      "YİĞİTssMODEL3": "deepseek-chat"
-    }
-  },
-  custom: {
-    endpoint: "https://openrouter.ai/api/v1/chat/completions",
-    models: {
-      "AIyiğitQM": "qwen/qwen-2.5-72b-instruct:free",
-      "YİĞİTssMODEL3": "meta-llama/llama-3.3-70b-instruct:free"
-    }
-  }
-};
+// İstersen kendi bulut adresini doğrudan buraya da yazabilirsin:
+const DEFAULT_CLOUD_URL = "";
 
 let uploadedName = "";
 let uploadedText = "";
 
-let db = JSON.parse(localStorage.getItem(KEY) || "null");
+let db = JSON.parse(localStorage.getItem(CHAT_KEY) || "null");
 if (!db || !db.list || !db.list.length) {
   const id = "c_" + Date.now();
   db = { active: id, list: [{ id, title: "Yeni Sohbet", msgs: [] }] };
 }
 
-let cfg = JSON.parse(localStorage.getItem(CFG_KEY) || "null") || {
-  provider: "openrouter",
-  endpoint: PROVIDER_DEFAULTS.openrouter.endpoint,
-  apiKey: ""
-};
-
-const save = () => localStorage.setItem(KEY, JSON.stringify(db));
-const saveCfg = () => localStorage.setItem(CFG_KEY, JSON.stringify(cfg));
+const saveChats = () => localStorage.setItem(CHAT_KEY, JSON.stringify(db));
 const cur = () => db.list.find(x => x.id === db.active) || db.list[0];
 
-function isGroqUrl(url) {
-  return /groq/i.test(String(url || ""));
+function getCloudUrl() {
+  return (localStorage.getItem(CLOUD_URL_KEY) || DEFAULT_CLOUD_URL).trim();
 }
 
-function refreshCfgUI() {
-  document.getElementById("providerSel").value = cfg.provider || "openrouter";
-  document.getElementById("endpointInp").value = cfg.endpoint || "";
-  document.getElementById("apiKeyInp").value = cfg.apiKey || "";
-  const statusEl = document.getElementById("cfgStatus");
-  if (isGroqUrl(cfg.endpoint)) {
-    statusEl.textContent = "Groq servisi devre dışı bırakıldı. Başka bir uç nokta seç.";
-  } else if (cfg.apiKey) {
-    statusEl.textContent = `Aktif servis: ${cfg.provider} · Anahtar kayıtlı.`;
-  } else {
-    statusEl.textContent = `Aktif servis: ${cfg.provider} · API anahtarı girilmedi.`;
-  }
+function refreshCloudUI() {
+  const url = getCloudUrl();
+  document.getElementById("cloudUrlInp").value = url;
+  document.getElementById("cloudStatus").textContent = url
+    ? "Bulut adresi aktif: " + url
+    : "Bulut adresi henüz girilmedi (Menüden kendi bulut URL'ni kaydedebilirsin).";
 }
 
-function resolveModelId(provider, modelLabel) {
-  const p = PROVIDER_DEFAULTS[provider] || PROVIDER_DEFAULTS.openrouter;
-  return p.models[modelLabel] || p.models["AIyiğitQM"];
+function extractReply(data) {
+  if (!data) return "";
+  if (typeof data === "string") return data;
+  if (typeof data.reply === "string") return data.reply;
+  if (typeof data.answer === "string") return data.answer;
+  if (typeof data.response === "string") return data.response;
+  if (typeof data.text === "string") return data.text;
+  if (data.choices && data.choices[0] && data.choices[0].message && typeof data.choices[0].message.content === "string") {
+    return data.choices[0].message.content;
+  }
+  return "";
 }
 
-async function askService(q, mode, modelLabel, history) {
-  const endpoint = (cfg.endpoint || "").trim();
-  const apiKey = (cfg.apiKey || "").trim();
-
-  if (!endpoint) {
-    return "Lütfen menüden geçerli bir API uç noktası gir.";
-  }
-  if (isGroqUrl(endpoint) || cfg.provider === "groq") {
-    return "Groq servisi bu yapılandırmada devre dışı bırakıldı. OpenRouter, Hugging Face, Mistral AI, DeepSeek veya başka bir servis kullanabilirsin.";
-  }
-  if (!apiKey) {
-    return "Yanıt alabilmek için sol menüden API anahtarını girip 'Bağlantı Ayarını Kaydet' butonuna basmalısın.";
+async function askMyCloud(q, mode, model, history) {
+  const url = getCloudUrl();
+  if (!url) {
+    return "Bulut adresin henüz kayıtlı değil. Sol menüden 'Bulut Sunucu Adresim (URL)' alanına kendi bulut adresini girip kaydetmelisin.";
   }
 
-  const model = resolveModelId(cfg.provider, modelLabel);
-  const messages = [
-    {
-      role: "system",
-      content: `Sen YİĞİT AI asistanısın. Mod: ${mode}. Yanıtlarını Türkçe, açık ve doğrudan ver.`
-    },
-    ...history.slice(-8).map(m => ({
+  const payload = {
+    message: q,
+    mode,
+    model,
+    fileName: uploadedName || null,
+    fileContent: uploadedText ? uploadedText.slice(0, 4000) : null,
+    history: history.slice(-8).map(m => ({
       role: m.role === "bot" ? "assistant" : "user",
       content: m.text
-    })),
-    {
-      role: "user",
-      content: uploadedText
-        ? `Dosya (${uploadedName}):\n${uploadedText.slice(0, 4000)}\n\n${q}`
-        : q
-    }
-  ];
+    }))
+  };
 
   try {
-    const res = await fetch(endpoint, {
+    const res = await fetch(url, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": `Bearer ${apiKey}`,
-        "HTTP-Referer": window.location.origin,
-        "X-Title": "YIGIT AI"
-      },
-      body: JSON.stringify({ model, messages })
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
     });
-    const data = await res.json();
-    if (!res.ok) {
-      const msg = data && data.error && data.error.message ? data.error.message : `HTTP ${res.status}`;
-      return `Servis hatası (${cfg.provider} · ${modelLabel}): ${msg}`;
+
+    const rawText = await res.text();
+    let parsed = null;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch (e) {
+      parsed = rawText;
     }
-    const content = data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
-    return content ? content.trim() : "Boş yanıt döndü.";
+
+    if (!res.ok) {
+      const errDetail = (parsed && parsed.error) ? parsed.error : `HTTP ${res.status}`;
+      return `Bulut sunucusu hata döndürdü: ${errDetail}`;
+    }
+
+    const answer = extractReply(parsed);
+    return answer ? answer.trim() : "Bulut sunucusundan boş yanıt döndü.";
   } catch (err) {
-    return `Bağlantı hatası: ${err.message}`;
+    return `Bulut adresine bağlanılamadı: ${err.message}`;
   }
 }
 
@@ -248,7 +186,7 @@ function drawAll() {
     b.textContent = (item.id === s.id ? "▶ " : "") + item.title;
     b.onclick = () => {
       db.active = item.id;
-      save();
+      saveChats();
       drawAll();
       document.getElementById("sideMenu").classList.remove("open");
     };
@@ -262,7 +200,7 @@ function drawAll() {
       del.onclick = () => {
         db.list = db.list.filter(x => x.id !== item.id);
         if (db.active === item.id) db.active = db.list[0].id;
-        save();
+        saveChats();
         drawAll();
       };
       row.appendChild(del);
@@ -276,7 +214,7 @@ function drawAll() {
   if (!s.msgs.length) {
     const w = document.createElement("div");
     w.className = "msg";
-    w.textContent = "Merhaba! Menüden Groq dışındaki servislerden birini ve API anahtarını kaydedip sohbete başlayabilirsin.";
+    w.textContent = "Merhaba! Menüden kendi bulut adresini kaydedip doğrudan bulutuna istek atarak gerçek yanıt alabilirsin.";
     chatBox.appendChild(w);
     return;
   }
@@ -314,7 +252,7 @@ document.getElementById("newChatBtn").onclick = () => {
   const id = "c_" + Date.now();
   db.list.unshift({ id, title: "Yeni Sohbet", msgs: [] });
   db.active = id;
-  save();
+  saveChats();
   drawAll();
   document.getElementById("sideMenu").classList.remove("open");
 };
@@ -322,26 +260,11 @@ document.getElementById("newChatBtn").onclick = () => {
 document.getElementById("modeSel").onchange = drawAll;
 document.getElementById("modelSel").onchange = drawAll;
 
-document.getElementById("providerSel").onchange = e => {
-  const p = e.target.value;
-  cfg.provider = p;
-  if (PROVIDER_DEFAULTS[p]) {
-    cfg.endpoint = PROVIDER_DEFAULTS[p].endpoint;
-  }
-  saveCfg();
-  refreshCfgUI();
-};
-
-document.getElementById("saveCfgBtn").onclick = () => {
-  const p = document.getElementById("providerSel").value;
-  const ep = document.getElementById("endpointInp").value.trim();
-  const ak = document.getElementById("apiKeyInp").value.trim();
-
-  cfg.provider = p;
-  cfg.endpoint = ep || (PROVIDER_DEFAULTS[p] ? PROVIDER_DEFAULTS[p].endpoint : "");
-  cfg.apiKey = ak;
-  saveCfg();
-  refreshCfgUI();
+document.getElementById("saveCloudBtn").onclick = () => {
+  const val = document.getElementById("cloudUrlInp").value.trim();
+  if (val) localStorage.setItem(CLOUD_URL_KEY, val);
+  else localStorage.removeItem(CLOUD_URL_KEY);
+  refreshCloudUI();
 };
 
 document.getElementById("fileBox").onchange = e => {
@@ -369,24 +292,24 @@ document.getElementById("sendForm").onsubmit = async e => {
   const model = document.getElementById("modelSel").value;
 
   inp.value = "";
-  save();
+  saveChats();
   drawAll();
 
-  s.msgs.push({ role: "bot", text: `${model} yanıtlıyor...` });
+  s.msgs.push({ role: "bot", text: "Buluta istek gönderiliyor..." });
   drawAll();
 
-  const reply = await askService(q, mode, model, s.msgs.slice(0, -2));
-  s.msgs[s.msgs.length - 1] = { role: "bot", text: reply };
+  const ans = await askMyCloud(q, mode, model, s.msgs.slice(0, -2));
+  s.msgs[s.msgs.length - 1] = { role: "bot", text: ans };
 
   uploadedName = "";
   uploadedText = "";
   document.getElementById("fileBox").value = "";
   document.getElementById("fileNote").textContent = "";
-  save();
+  saveChats();
   drawAll();
 };
 
-refreshCfgUI();
+refreshCloudUI();
 drawAll();
 </script>
 </body>
