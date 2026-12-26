@@ -11,7 +11,7 @@ import streamlit.components.v1 as components
 
 # --- SAYFA AYARLARI ---
 st.set_page_config(
-    page_title="Yiğit AI Premium",
+    page_title="Yiğit AI - Premium sürüm",
     page_icon="💎",
     layout="wide",
 )
@@ -264,7 +264,7 @@ if not st.session_state.ui_prefs.get("hide_whats_new", False) and not st.session
 # --- SOL YAN MENÜ ---
 with st.sidebar:
     st.title("💎 Yiğit AI Ayarlar")
-    st.success("istediğiniz ayarları seçin.")
+    st.success("istediğiniz ayarı seçin.")
     if st.button("✨ Yenilikleri Göster", use_container_width=True):
         st.session_state.whats_new_dismissed = False
         st.session_state.ui_prefs["hide_whats_new"] = False
@@ -431,7 +431,7 @@ with st.sidebar:
 active_session = st.session_state.sessions[st.session_state.current_session_id]
 messages = active_session["messages"]
 
-st.title("💎 Yiğit AI - Premium sürüm")
+st.title("💎 Yiğit AI PREMİUM")
 st.write(
     f"Oturum: **{active_session.get('title', 'Yeni Sohbet')}** | "
     f"Mod: **{ai_mode}** | Model: **{selected_model_label}** | Mesaj: **{len(messages)}**"
@@ -445,7 +445,14 @@ with st.expander("📁 Dosya & Görsel Analiz Köşesi"):
     uploaded_file = st.file_uploader(
         "Görsel (.jpg, .png) veya herhangi bir dosya yükleyin", type=None
     )
-if file_extension in ["jpg", "jpeg", "png", "webp"]:
+
+    if uploaded_file is not None:
+        file_name = uploaded_file.name
+        file_extension = file_name.split(".")[-1].lower() if "." in file_name else ""
+
+        try:
+            file_bytes = uploaded_file.read()
+            if file_extension in ["jpg", "jpeg", "png", "webp"]:
                 encoded_image = base64.b64encode(file_bytes).decode("utf-8")
                 mime_type = uploaded_file.type if uploaded_file.type else f"image/{file_extension}"
                 image_payload_data = {
@@ -454,4 +461,169 @@ if file_extension in ["jpg", "jpeg", "png", "webp"]:
                 }
                 st.image(file_bytes, caption=f"Yüklenen Görsel: {file_name}", width=300)
                 st.success(f"🖼️ **'{file_name}'** yüklendi!")
-   
+            else:
+                try:
+                    decoded_text = file_bytes.decode("utf-8")[:6000]
+                    file_info = f"--- DOSYA ADI: {file_name} ---\n{decoded_text}"
+                except UnicodeDecodeError:
+                    file_info = f"--- DOSYA ADI: {file_name} (İkili Belge) ---"
+                st.success(f"📎 **'{file_name}'** yüklendi!")
+        except Exception as e:
+            st.error(f"Hata: {str(e)}")
+
+# --- MESAJLARI EKRANA YAZDIRMA ---
+for idx, message in enumerate(messages):
+    role = message.get("role", "assistant")
+    with st.chat_message(role):
+        content = message.get("content", "")
+        if isinstance(content, dict):
+            if content.get("generated_image"):
+                try:
+                    st.image(
+                        content["generated_image"],
+                        caption="Yiğit AI Tarafından Üretildi",
+                        width=540,
+                    )
+                except Exception:
+                    st.warning("Görsel şu an görüntülenemedi.")
+            st.markdown(content.get("text", ""))
+        elif isinstance(content, list):
+            for part in content:
+                if part.get("type") == "text":
+                    st.markdown(part.get("text", ""))
+                elif part.get("type") == "image_url":
+                    st.image(part["image_url"]["url"], width=300)
+        else:
+            st.markdown(content)
+
+        if role == "assistant":
+            msg_id = message.get("id", f"{st.session_state.current_session_id}_{idx}")
+            should_auto = bool(auto_speak and st.session_state.last_spoken_id == msg_id)
+            render_voice_controls(extract_text(content), f"msg_{idx}", auto_play=should_auto)
+            if should_auto:
+                st.session_state.last_spoken_id = ""
+
+# --- MİKROFONLA SESLİ GİRİŞ ---
+render_mic_input()
+
+# --- KULLANICI GİRDİSİ VE API İSTEĞİ ---
+prompt = st.chat_input("Yiğit AI'ya bir şey sorun...")
+
+if prompt:
+    if not api_key:
+        st.error(
+            "API anahtarı bulunamadı! Streamlit Secrets bölümüne `OPENROUTER_API_KEY` ekleyin."
+        )
+    else:
+        if len(messages) == 0:
+            active_session["title"] = prompt.strip()[:28] or "Yeni Sohbet"
+
+        image_keywords = [
+            "görsel üret", "resim çiz", "görsel çiz", "resim oluştur", "görsel oluştur"
+        ]
+        is_image_mode = ai_mode == "🎨 Görsel Üretme" or any(
+            k in prompt.lower() for k in image_keywords
+        )
+
+        has_image = image_payload_data is not None
+        if has_image:
+            user_content_structure = [
+                {
+                    "type": "text",
+                    "text": f"{file_info}\n\n{prompt}".strip() if file_info else prompt,
+                },
+                image_payload_data,
+            ]
+        else:
+            user_content_structure = (
+                f"{file_info}\n\n--- KULLANICI SORUSU ---\n{prompt}" if file_info else prompt
+            )
+
+        messages.append({"role": "user", "content": user_content_structure})
+        persist_sessions()
+
+        with st.chat_message("user"):
+            st.markdown(prompt)
+            if has_image:
+                st.image(image_payload_data["image_url"]["url"], width=300)
+
+        with st.chat_message("assistant"):
+            with st.spinner(f"{selected_model_label} yanıt hazırlıyor..."):
+                headers = {
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                    "X-Title": "Yigit AI Streamlit",
+                }
+                api_messages = build_api_messages(system_prompt, messages, limit=12)
+                candidate_models = MODEL_REGISTRY.get(
+                    selected_model_label, MODEL_REGISTRY["AI explorer 1"]
+                )
+
+                success = False
+                response_text = ""
+                errors = []
+
+                for route_model in candidate_models:
+                    payload = {
+                        "model": route_model,
+                        "messages": api_messages,
+                        "temperature": temperature,
+                    }
+                    try:
+                        response = requests.post(
+                            "https://openrouter.ai/api/v1/chat/completions",
+                            headers=headers,
+                            json=payload,
+                            timeout=40,
+                        )
+                        if response.status_code == 200:
+                            result = response.json()
+                            choices = result.get("choices") or []
+                            if choices:
+                                response_text = (
+                                    (choices[0].get("message") or {}).get("content", "").strip()
+                                )
+                                if response_text:
+                                    success = True
+                                    break
+                        else:
+                            errors.append(
+                                f"{selected_model_label} -> HTTP {response.status_code}"
+                            )
+                    except Exception as e:
+                        errors.append(f"{selected_model_label} -> {e}")
+
+                new_msg_id = str(uuid.uuid4())
+                if is_image_mode:
+                    img_url = build_image_url(prompt)
+                    caption_text = (
+                        response_text
+                        if (success and response_text)
+                        else f"'{prompt}' isteği için görsel hazırlandı."
+                    )
+                    stored_content = {
+                        "text": caption_text,
+                        "generated_image": img_url,
+                    }
+                    messages.append(
+                        {"id": new_msg_id, "role": "assistant", "content": stored_content}
+                    )
+                    persist_sessions()
+                    if auto_speak:
+                        st.session_state.last_spoken_id = new_msg_id
+                    st.rerun()
+                elif success and response_text:
+                    messages.append(
+                        {"id": new_msg_id, "role": "assistant", "content": response_text}
+                    )
+                    persist_sessions()
+                    if auto_speak:
+                        st.session_state.last_spoken_id = new_msg_id
+                    st.rerun()
+                else:
+                    st.error(
+                        f"{selected_model_label} şu an yoğun veya yanıt veremedi. Lütfen tekrar dene."
+                    )
+                    if errors:
+                        with st.expander("Teknik Detay"):
+                            st.code("\n".join(errors))
