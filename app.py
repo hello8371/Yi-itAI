@@ -6,7 +6,7 @@ import streamlit as st
 
 # --- SAYFA AYARLARI ---
 st.set_page_config(
-    page_title="Yiğit AI - Gelişmiş Bulut Portalı",
+    page_title="Yiğit AI - ücretsiz kullanın!",
     page_icon="💎",
     layout="wide",
 )
@@ -92,7 +92,7 @@ def persist_sessions():
 # --- SOL YAN MENÜ ---
 with st.sidebar:
     st.title("💎 Yiğit AI Ayarlar")
-    st.success("Sohbetler otomatik kaydediliyor.")
+    st.success("burdan istediğiniz ayarları yapın.")
     st.write("---")
 
     # 0. ÇOKLU SOHBET OTURUMLARI
@@ -237,7 +237,7 @@ with st.sidebar:
 active_session = st.session_state.sessions[st.session_state.current_session_id]
 messages = active_session["messages"]
 
-st.title("💎 Yiğit AI - Multi-Fonksiyonel Bulut Portalı")
+st.title("💎 Yiğit AI PREMİUM")
 st.write(
     f"Oturum: **{active_session.get('title', 'Yeni Sohbet')}** | "
     f"Aktif Mod: **{ai_mode}** | Toplam Mesaj: **{len(messages)}**"
