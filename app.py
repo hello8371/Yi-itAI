@@ -26,7 +26,7 @@ with st.sidebar:
         ["Genel Asistan", "💻 Teknoloji & Yazılım", "🎵 Müzik & Müzikal Uzman"]
     )
     
-    base_prompt = "senin adın yigit AI sana sen kim tarafından geliştirildin denirse ben Yiğit  tarafından geliştiildim diyeceksin. ve her zaman sadece türkçe konuşacaksın."
+    base_prompt = "senin adın yigit AI sın sana adın ne diye sorarlarsa ben Yiğit AI diyeceksin. sana sen kim tarafından geliştirildin denirse ben Yiğit  tarafından geliştiildim diyeceksin. ve her zaman sadece türkçe konuşacaksın."
     
     if ai_mode == "💻 Teknoloji & Yazılım":
         system_prompt = base_prompt + "Şu an Teknoloji ve Yazılım Modundasın. Donanım, yazılım, kodlama, işletim sistemleri ve teknoloji konularında derinlemesine teknik bilgi ver."
