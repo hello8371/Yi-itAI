@@ -313,12 +313,28 @@ with st.sidebar:
         ],
     )
 
-    # 2. MODEL SEÇİMİ
+        # 2. MODEL SEÇİMİ + ÜÇ NOKTA ÖZELLİK MENÜSÜ
     st.subheader("💎 Model Seçimi")
-    selected_model_label = st.selectbox(
-        "Model seçin:",
-        ["AI explorer 1", "Yiğit Bling 1"],
-    )
+    col_model, col_menu = st.columns([0.82, 0.18], vertical_alignment="bottom")
+    with col_model:
+        selected_model_label = st.selectbox(
+            "Çekirdek Seçin:",
+            ["AI explorer 1", "Yiğit Bling 1"],
+            label_visibility="collapsed",
+        )
+    with col_menu:
+        with st.popover("⋮"):
+            if selected_model_label == "AI explorer 1":
+                st.markdown("**AI explorer 1 Özellikleri**")
+                st.caption("• Hızlı genel sohbet ve açıklama")
+                st.caption("• Kod, analiz ve yapılandırılmış yanıt")
+                st.caption("• Çoklu sohbet ve yedekleme uyumlu")
+            else:
+                st.markdown("**Yiğit Bling 1 Özellikleri**")
+                st.caption("• Akıcı Türkçe ve yaratıcı ifadeler")
+                st.caption("• Müzik, metin ve özet modları")
+                st.caption("• Sesli okuma ve görsel mod desteği")
+
 
     base_prompt = (
         "Senin adın Yiğit AI. Sana adın ne diye sorarlarsa 'Ben Yiğit AI' de. "
