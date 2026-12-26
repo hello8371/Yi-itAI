@@ -445,17 +445,13 @@ with st.expander("📁 Dosya & Görsel Analiz Köşesi"):
     uploaded_file = st.file_uploader(
         "Görsel (.jpg, .png) veya herhangi bir dosya yükleyin", type=None
     )
-
-    if uploaded_file is not None:
-        file_name = uploaded_file.name
-        file_extension = file_name.split(".")[-1].lower() if "." in file_name else ""
-
-        try:
-            file_bytes = uploaded_file.read()
-            if file_extension in ["jpg", "jpeg", "png", "webp"]:
+if file_extension in ["jpg", "jpeg", "png", "webp"]:
                 encoded_image = base64.b64encode(file_bytes).decode("utf-8")
                 mime_type = uploaded_file.type if uploaded_file.type else f"image/{file_extension}"
-               image_payload_data = {
+                image_payload_data = {
                     "type": "image_url",
                     "image_url": {"url": f"data:{mime_type};base64,{encoded_image}"},
                 }
+                st.image(file_bytes, caption=f"Yüklenen Görsel: {file_name}", width=300)
+                st.success(f"🖼️ **'{file_name}'** yüklendi!")
+   
