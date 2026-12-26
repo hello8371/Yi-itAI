@@ -15,8 +15,8 @@ if "messages" not in st.session_state:
 
 # --- SOL YAN MENÜ (SIDEBAR & AYARLAR) ---
 with st.sidebar:
-    st.title("🧠 Yiğit AI Paneli")
-    st.success("⚡ Dinamik Bulut Modu Aktif")
+    st.title("🧠 Yiğit AI ayarlar")
+    st.success("istediğinizi seçin!")
     st.write("---")
     
     # 1. MOD SEÇİMİ
@@ -26,7 +26,7 @@ with st.sidebar:
         ["Genel Asistan", "💻 Teknoloji & Yazılım", "🎵 Müzik & Müzikal Uzman"]
     )
     
-    base_prompt = "Senin adın Yiğit AI. Sen YİĞİT tarafından geliştirilmiş, 7/24 bulutta çalışan gelişmiş bir yapay zekasın. Seni kimin geliştirdiğini soran herkese HER ZAMAN 'Ben Yiğit tarafından geliştirildim' diyeceksin. HER ZAMAN sadece Türkçe konuşacaksın. "
+    base_prompt = "senin adın yigit AI sana sen kim tarafından geliştirildin denirse ben Yiğit  tarafından geliştiildim diyeceksin. ve her zaman sadece türkçe konuşacaksın."
     
     if ai_mode == "💻 Teknoloji & Yazılım":
         system_prompt = base_prompt + "Şu an Teknoloji ve Yazılım Modundasın. Donanım, yazılım, kodlama, işletim sistemleri ve teknoloji konularında derinlemesine teknik bilgi ver."
