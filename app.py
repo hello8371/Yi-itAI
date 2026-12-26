@@ -82,7 +82,7 @@ with st.sidebar:
         st.rerun()
 
 # --- ANA EKRAN ---
-st.title("🧠 Yiğit AI - Multi-Fonksiyonel Bulut Portalı")
+st.title("🧠 Yiğit AI-ücretsiz yiğit AI ile mesajlaşın. güvenli ve sınırsız.")
 st.write(f"Aktif Mod: **{ai_mode}** | Toplam Mesaj Sayısı: **{len(st.session_state.messages)}**")
 
 # --- 4. EVRENSEL DOSYA VE GÖRSEL YÜKLEME KÖŞESİ ---
