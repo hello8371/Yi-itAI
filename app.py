@@ -4,7 +4,7 @@ import json
 import base64
 
 # --- SAYFA AYARLARI ---
-st.set_page_config(page_title="Yiğit AI - Gelişmiş Bulut Portalı", page_icon="🧠", layout="wide")
+st.set_page_config(page_title="Yiğit AI PREMİUM", page_icon="💎", layout="wide")
 
 # --- OPENROUTER API KEY ---
 api_key = st.secrets.get("OPENROUTER_API_KEY", "")
@@ -15,7 +15,7 @@ if "messages" not in st.session_state:
 
 # --- SOL YAN MENÜ (SIDEBAR & AYARLAR) ---
 with st.sidebar:
-    st.title("🧠 Yiğit AI ayarlar")
+    st.title("💎 Yiğit AI ayarlar")
     st.success("istediğinizi seçin!")
     st.write("---")
     
@@ -82,7 +82,7 @@ with st.sidebar:
         st.rerun()
 
 # --- ANA EKRAN ---
-st.title("🧠 Yiğit AI-ücretsiz yiğit AI ile mesajlaşın. güvenli ve sınırsız.")
+st.title("💎 Yiğit AI-ücretsiz yiğit AI ile mesajlaşın. güvenli ve sınırsız.")
 st.write(f"Aktif Mod: **{ai_mode}** | Toplam Mesaj Sayısı: **{len(st.session_state.messages)}**")
 
 # --- 4. EVRENSEL DOSYA VE GÖRSEL YÜKLEME KÖŞESİ ---
