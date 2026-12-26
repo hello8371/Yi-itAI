@@ -316,7 +316,7 @@ with st.sidebar:
     # 2. MODEL SEÇİMİ
     st.subheader("💎 Model Seçimi")
     selected_model_label = st.selectbox(
-        "Çekirdek Seçin:",
+        "Model seçin:",
         ["AI explorer 1", "Yiğit Bling 1"],
     )
 
