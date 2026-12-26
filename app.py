@@ -455,6 +455,7 @@ with st.expander("📁 Dosya & Görsel Analiz Köşesi"):
             if file_extension in ["jpg", "jpeg", "png", "webp"]:
                 encoded_image = base64.b64encode(file_bytes).decode("utf-8")
                 mime_type = uploaded_file.type if uploaded_file.type else f"image/{file_extension}"
-                image_payload_data = {
+               image_payload_data = {
                     "type": "image_url",
-                    "image_url": {"url": f"data:{mime_
+                    "image_url": {"url": f"data:{mime_type};base64,{encoded_image}"},
+                }
