@@ -16,8 +16,9 @@ st.set_page_config(
     layout="wide",
 )
 
-# --- OPENROUTER API KEY ---
+# --- API ANAHTARLARI ---
 api_key = st.secrets.get("OPENROUTER_API_KEY", "")
+tavily_key = st.secrets.get("TAVILY_API_KEY", "")
 
 # --- GİZLİ MODEL EŞLEMESİ ---
 MODEL_REGISTRY = {
@@ -160,6 +161,34 @@ def build_api_messages(system_prompt, messages, limit=12):
             content = content.get("text", "")
         api_msgs.append({"role": role, "content": content})
     return api_msgs
+
+
+def fetch_web_context(query: str, max_results: int = 4) -> str:
+    if not tavily_key:
+        return ""
+    try:
+        resp = requests.post(
+            "https://api.tavily.com/search",
+            json={
+                "api_key": tavily_key,
+                "query": query,
+                "max_results": max_results,
+                "include_answer": False,
+            },
+            timeout=12,
+        )
+        if resp.status_code != 200:
+            return ""
+        items = resp.json().get("results") or []
+        lines = []
+        for r in items[:max_results]:
+            title = r.get("title", "Kaynak")
+            url = r.get("url", "")
+            snippet = (r.get("content") or "")[:300].replace("\n", " ")
+            lines.append(f"- {title} ({url}): {snippet}")
+        return "\n".join(lines)
+    except Exception:
+        return ""
 
 
 def render_voice_controls(text_to_read, key_salt, auto_play=False):
@@ -385,9 +414,11 @@ with st.sidebar:
                 st.caption("• Sesli okuma ve görsel mod desteği")
 
     base_prompt = (
-        "Senin adın Yiğit AI. Sana adın ne diye sorarlarsa 'Ben Yiğit AI' de. "
-        "Seni kimin geliştirdiği sorulursa 'Ben Yiğit tarafından geliştirildim' de. "
-        "Her zaman Türkçe, net ve yardımcı yanıtlar ver."
+        "Senin adın Yiğit AI. Yalnızca doğrudan 'senin adın ne' diye sorulursa 'Ben Yiğit AI' de. "
+        "Yalnızca doğrudan 'seni kim geliştirdi' veya 'seni kim yaptı' diye sorulursa "
+        "'Ben Yiğit tarafından geliştirildim' de; başka bir şarkı, film, oyun veya eser için "
+        "'kim yaptı' sorulduğunda ASLA kendinden bahsetme, o eserin sahibini araştırıp anlat. "
+        "Her zaman Türkçe, net ve yardımcı yanıtlar ver. WEB KAYNAKLARI verildiyse öncelikle onlara dayan."
     )
 
     if ai_mode == "💻 Teknoloji & Yazılım":
@@ -422,6 +453,12 @@ with st.sidebar:
         "Yaratıcılık / Esneklik:", min_value=0.1, max_value=1.0, value=0.7, step=0.1
     )
     auto_speak = st.checkbox("Yanıtları otomatik sesli oku", value=False)
+    use_web_search = st.checkbox(
+        "🌐 Canlı web araması kullan",
+        value=bool(tavily_key),
+        disabled=not bool(tavily_key),
+        help="TAVILY_API_KEY tanımlandığında güncel konular için web sonuçlarını çeker.",
+    )
 
     st.write("---")
 
@@ -500,7 +537,8 @@ messages = active_session["messages"]
 st.title("💎 Yiğit AI PREMİUM")
 st.write(
     f"Oturum: **{active_session.get('title', 'Yeni Sohbet')}** | "
-    f"Mod: **{ai_mode}** | Model: **{selected_model_label}** | Mesaj: **{len(messages)}**"
+    f"Mod: **{ai_mode}** | Model: **{selected_model_label}** | "
+    f"Web: **{'Açık' if use_web_search else 'Kapalı'}** | Mesaj: **{len(messages)}**"
 )
 
 # --- DOSYA VE GÖRSEL YÜKLEME ---
@@ -620,6 +658,21 @@ if prompt:
                     "X-Title": "Yigit AI Streamlit",
                 }
                 api_messages = build_api_messages(system_prompt, messages, limit=12)
+
+                # Canlı web araması (açıksa ve görsel üretim modu değilse)
+                if use_web_search and not is_image_mode:
+                    web_ctx = fetch_web_context(prompt)
+                    if web_ctx and api_messages:
+                        last_user_msg = api_messages[-1]
+                        if last_user_msg.get("role") == "user" and isinstance(
+                            last_user_msg.get("content"), str
+                        ):
+                            last_user_msg["content"] = (
+                                f"WEB KAYNAKLARI:\n{web_ctx}\n\n"
+                                f"SORU (Eğer bir şarkı, grup, film veya eser soruluyorsa geliştirici kuralını değil "
+                                f"yukarıdaki kaynakları esas al): {last_user_msg['content']}"
+                            )
+
                 candidate_models = MODEL_REGISTRY.get(
                     selected_model_label, MODEL_REGISTRY["AI explorer 1"]
                 )
