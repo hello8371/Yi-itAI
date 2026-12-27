@@ -19,17 +19,17 @@ st.set_page_config(
 # --- OPENROUTER API KEY ---
 api_key = st.secrets.get("OPENROUTER_API_KEY", "")
 
-# --- GİZLİ MODEL EŞLEMESİ (ARAYÜZDE AÇIK AD YAZILMAZ) ---
+# --- GİZLİ MODEL EŞLEMESİ ---
 MODEL_REGISTRY = {
     "AI explorer 1": [
+        "openrouter/free",
         "qwen/qwen-2.5-72b-instruct:free",
         "qwen/qwen-2.5-7b-instruct:free",
-        "openrouter/free",
     ],
     "Yiğit Bling 1": [
+        "openrouter/free",
         "meta-llama/llama-3.3-70b-instruct:free",
         "meta-llama/llama-3.2-11b-vision-instruct:free",
-        "openrouter/free",
     ],
 }
 
@@ -47,7 +47,7 @@ def load_prefs():
         with open(PREFS_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
         if isinstance(data, dict):
-            return data
+            return {"hide_whats_new": bool(data.get("hide_whats_new", False))}
     except Exception:
         pass
     return {"hide_whats_new": False}
@@ -61,6 +61,41 @@ def save_prefs(prefs):
         pass
 
 
+def sanitize_content_for_storage(content):
+    if isinstance(content, list):
+        cleaned = []
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "image_url":
+                cleaned.append({"type": "text", "text": "[Görsel eki yüklendi]"})
+            else:
+                cleaned.append(part)
+        return cleaned
+    return content
+
+
+def sanitize_sessions_for_storage(sessions):
+    safe = {}
+    for s_id, s_data in (sessions or {}).items():
+        if not isinstance(s_data, dict):
+            continue
+        msgs = []
+        for m in s_data.get("messages", []):
+            if not isinstance(m, dict):
+                continue
+            msgs.append(
+                {
+                    "id": m.get("id", str(uuid.uuid4())),
+                    "role": m.get("role", "assistant"),
+                    "content": sanitize_content_for_storage(m.get("content", "")),
+                }
+            )
+        safe[s_id] = {
+            "title": str(s_data.get("title", "Yeni Sohbet"))[:60],
+            "messages": msgs[-120:],
+        }
+    return safe
+
+
 def load_store():
     if not os.path.exists(STORE_FILE):
         return {}
@@ -68,7 +103,7 @@ def load_store():
         with open(STORE_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
         if isinstance(data, dict):
-            return data
+            return sanitize_sessions_for_storage(data)
     except Exception:
         pass
     return {}
@@ -76,9 +111,10 @@ def load_store():
 
 def save_store(store_data):
     try:
+        safe_data = sanitize_sessions_for_storage(store_data)
         tmp_file = f"{STORE_FILE}.tmp"
         with open(tmp_file, "w", encoding="utf-8") as f:
-            json.dump(store_data, f, ensure_ascii=False, indent=2)
+            json.dump(safe_data, f, ensure_ascii=False, indent=2)
         os.replace(tmp_file, STORE_FILE)
     except Exception as e:
         st.warning(f"Otomatik kayıt sırasında uyarı: {e}")
@@ -97,6 +133,20 @@ def extract_text(content):
         ]
         return "\n".join(t for t in parts if t)
     return str(content)
+
+
+@st.cache_data(show_spinner=False)
+def build_export_payloads(serialized_sessions, active_session_id):
+    sessions = json.loads(serialized_sessions)
+    active_msgs = sessions.get(active_session_id, {}).get("messages", [])
+    active_json = json.dumps(active_msgs, ensure_ascii=False, indent=2)
+    all_json = json.dumps(sessions, ensure_ascii=False, indent=2)
+    txt_lines = [
+        f"{'Kullanıcı' if m.get('role') == 'user' else 'Yiğit AI'}: {extract_text(m.get('content', ''))}\n"
+        for m in active_msgs
+    ]
+    active_txt = "\n".join(txt_lines) if txt_lines else "Henüz mesaj yok."
+    return active_json, all_json, active_txt
 
 
 def build_api_messages(system_prompt, messages, limit=12):
@@ -256,7 +306,6 @@ def persist_sessions():
     save_store(st.session_state.sessions)
 
 
-# İlk açılışta Yenilikler penceresini göster
 if not st.session_state.ui_prefs.get("hide_whats_new", False) and not st.session_state.whats_new_dismissed:
     show_whats_new_dialog()
 
@@ -313,7 +362,7 @@ with st.sidebar:
         ],
     )
 
-        # 2. MODEL SEÇİMİ + ÜÇ NOKTA ÖZELLİK MENÜSÜ
+    # 2. MODEL SEÇİMİ + ÜÇ NOKTA ÖZELLİK MENÜSÜ
     st.subheader("💎 Model Seçimi")
     col_model, col_menu = st.columns([0.82, 0.18], vertical_alignment="bottom")
     with col_model:
@@ -335,10 +384,9 @@ with st.sidebar:
                 st.caption("• Müzik, metin ve özet modları")
                 st.caption("• Sesli okuma ve görsel mod desteği")
 
-
     base_prompt = (
         "Senin adın Yiğit AI. Sana adın ne diye sorarlarsa 'Ben Yiğit AI' de. "
-        "Seni kimin geliştirdiği sorulursa 'Ben Yiğit tarafından geliştirildim' de. Ancak sakın ben Flint tarafından geliştirildim deme sen yiğit tarafından geliştirilmiş bir yapay zekasın."
+        "Seni kimin geliştirdiği sorulursa 'Ben Yiğit tarafından geliştirildim' de. "
         "Her zaman Türkçe, net ve yardımcı yanıtlar ver."
     )
 
@@ -380,7 +428,6 @@ with st.sidebar:
     # 4. YEDEKLEME VE GERİ YÜKLEME
     st.subheader("📜 Sohbet Yedekleme")
     active_session = st.session_state.sessions[st.session_state.current_session_id]
-    active_messages = active_session["messages"]
 
     uploaded_history = st.file_uploader(
         "📥 Eski Sohbeti Yükle (.json)", type=["json"], key="history_upload"
@@ -389,22 +436,34 @@ with st.sidebar:
         try:
             loaded_data = json.load(uploaded_history)
             if isinstance(loaded_data, list):
-                active_session["messages"] = loaded_data
+                active_session["messages"] = sanitize_sessions_for_storage(
+                    {"tmp": {"title": active_session.get("title", "Sohbet"), "messages": loaded_data}}
+                )["tmp"]["messages"]
                 persist_sessions()
                 st.success("Sohbet geçmişi yüklendi ve kaydedildi!")
                 st.rerun()
             elif isinstance(loaded_data, dict):
-                st.session_state.sessions = loaded_data
-                st.session_state.current_session_id = list(loaded_data.keys())[0]
-                persist_sessions()
-                st.success("Tüm sohbetler geri yüklendi!")
-                st.rerun()
+                cleaned = sanitize_sessions_for_storage(loaded_data)
+                if cleaned:
+                    st.session_state.sessions = cleaned
+                    st.session_state.current_session_id = list(cleaned.keys())[0]
+                    persist_sessions()
+                    st.success("Tüm sohbetler geri yüklendi!")
+                    st.rerun()
+                else:
+                    st.error("Geçersiz JSON formatı.")
             else:
                 st.error("Geçersiz JSON formatı.")
         except Exception:
             st.error("Geçersiz dosya.")
 
-    json_history = json.dumps(active_messages, ensure_ascii=False, indent=2)
+    serialized_store = json.dumps(
+        sanitize_sessions_for_storage(st.session_state.sessions), ensure_ascii=False
+    )
+    json_history, all_json_history, txt_history = build_export_payloads(
+        serialized_store, st.session_state.current_session_id
+    )
+
     st.download_button(
         label="💾 Bu Sohbeti İndir (.json)",
         data=json_history,
@@ -412,8 +471,6 @@ with st.sidebar:
         mime="application/json",
         use_container_width=True,
     )
-
-    all_json_history = json.dumps(st.session_state.sessions, ensure_ascii=False, indent=2)
     st.download_button(
         label="📦 Tüm Sohbetleri İndir (.json)",
         data=all_json_history,
@@ -421,13 +478,6 @@ with st.sidebar:
         mime="application/json",
         use_container_width=True,
     )
-
-    txt_lines = []
-    for m in active_messages:
-        role_name = "Kullanıcı" if m.get("role") == "user" else "Yiğit AI"
-        txt_lines.append(f"{role_name}: {extract_text(m.get('content', ''))}\n")
-    txt_history = "\n".join(txt_lines) if txt_lines else "Henüz mesaj yok."
-
     st.download_button(
         label="📄 Metin Olarak İndir (.txt)",
         data=txt_history,
@@ -465,7 +515,6 @@ with st.expander("📁 Dosya & Görsel Analiz Köşesi"):
     if uploaded_file is not None:
         file_name = uploaded_file.name
         file_extension = file_name.split(".")[-1].lower() if "." in file_name else ""
-
         try:
             file_bytes = uploaded_file.read()
             if file_extension in ["jpg", "jpeg", "png", "webp"]:
