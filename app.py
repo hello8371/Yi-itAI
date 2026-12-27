@@ -453,12 +453,6 @@ with st.sidebar:
         "Yaratıcılık / Esneklik:", min_value=0.1, max_value=1.0, value=0.7, step=0.1
     )
     auto_speak = st.checkbox("Yanıtları otomatik sesli oku", value=False)
-    use_web_search = st.checkbox(
-        "🌐 Canlı web araması kullan",
-        value=bool(tavily_key),
-        disabled=not bool(tavily_key),
-        help="TAVILY_API_KEY tanımlandığında güncel konular için web sonuçlarını çeker.",
-    )
 
     st.write("---")
 
@@ -537,8 +531,7 @@ messages = active_session["messages"]
 st.title("💎 Yiğit AI PREMİUM")
 st.write(
     f"Oturum: **{active_session.get('title', 'Yeni Sohbet')}** | "
-    f"Mod: **{ai_mode}** | Model: **{selected_model_label}** | "
-    f"Web: **{'Açık' if use_web_search else 'Kapalı'}** | Mesaj: **{len(messages)}**"
+    f"Mod: **{ai_mode}** | Model: **{selected_model_label}** | Mesaj: **{len(messages)}**"
 )
 
 # --- DOSYA VE GÖRSEL YÜKLEME ---
@@ -659,8 +652,7 @@ if prompt:
                 }
                 api_messages = build_api_messages(system_prompt, messages, limit=12)
 
-                # Canlı web araması (açıksa ve görsel üretim modu değilse)
-                if use_web_search and not is_image_mode:
+                if tavily_key and not is_image_mode:
                     web_ctx = fetch_web_context(prompt)
                     if web_ctx and api_messages:
                         last_user_msg = api_messages[-1]
