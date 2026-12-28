@@ -34,6 +34,12 @@ MODEL_REGISTRY = {
     ],
 }
 
+WEB_TRIGGER_RE = re.compile(
+    r"\b(kim yaptı|hangi grup|şarkı|albüm|çıktı|ne zaman|haber|güncel|bugün|"
+    r"fiyat|sonuç|maç|seçim|2025|2026|manifest|tralala|kimdir|nerede)\b",
+    re.IGNORECASE,
+)
+
 # --- OTOMATİK SOHBET VE TERCİH KAYIT DOSYALARI ---
 SAVE_DIR = "saved_chats"
 os.makedirs(SAVE_DIR, exist_ok=True)
@@ -150,7 +156,7 @@ def build_export_payloads(serialized_sessions, active_session_id):
     return active_json, all_json, active_txt
 
 
-def build_api_messages(system_prompt, messages, limit=12):
+def build_api_messages(system_prompt, messages, limit=10):
     api_msgs = [{"role": "system", "content": system_prompt}]
     for m in messages[-limit:]:
         role = m.get("role", "user")
@@ -163,19 +169,27 @@ def build_api_messages(system_prompt, messages, limit=12):
     return api_msgs
 
 
-def fetch_web_context(query: str, max_results: int = 4) -> str:
-    if not tavily_key:
+def needs_web_search(query: str) -> bool:
+    q = (query or "").strip()
+    if len(q) < 4:
+        return False
+    return bool(WEB_TRIGGER_RE.search(q))
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def fetch_web_context_cached(query: str, key: str, max_results: int = 3) -> str:
+    if not key:
         return ""
     try:
         resp = requests.post(
             "https://api.tavily.com/search",
             json={
-                "api_key": tavily_key,
+                "api_key": key,
                 "query": query,
                 "max_results": max_results,
                 "include_answer": False,
             },
-            timeout=12,
+            timeout=4,
         )
         if resp.status_code != 200:
             return ""
@@ -184,11 +198,44 @@ def fetch_web_context(query: str, max_results: int = 4) -> str:
         for r in items[:max_results]:
             title = r.get("title", "Kaynak")
             url = r.get("url", "")
-            snippet = (r.get("content") or "")[:300].replace("\n", " ")
+            snippet = (r.get("content") or "")[:220].replace("\n", " ")
             lines.append(f"- {title} ({url}): {snippet}")
         return "\n".join(lines)
     except Exception:
         return ""
+
+
+def stream_openrouter_response(route_model, headers, api_messages, temperature):
+    payload = {
+        "model": route_model,
+        "messages": api_messages,
+        "temperature": temperature,
+        "stream": True,
+    }
+    with requests.post(
+        "https://openrouter.ai/api/v1/chat/completions",
+        headers=headers,
+        json=payload,
+        stream=True,
+        timeout=18,
+    ) as resp:
+        if resp.status_code != 200:
+            raise RuntimeError(f"HTTP {resp.status_code}")
+        for raw_line in resp.iter_lines(decode_unicode=True):
+            if not raw_line or not raw_line.startswith("data:"):
+                continue
+            data_str = raw_line[5:].strip()
+            if data_str == "[DONE]":
+                break
+            try:
+                chunk = json.loads(data_str)
+                choices = chunk.get("choices") or []
+                if choices:
+                    delta = (choices[0].get("delta") or {}).get("content")
+                    if delta:
+                        yield delta
+            except Exception:
+                continue
 
 
 def render_voice_controls(text_to_read, key_salt, auto_play=False):
@@ -602,7 +649,7 @@ for idx, message in enumerate(messages):
 # --- MİKROFONLA SESLİ GİRİŞ ---
 render_mic_input()
 
-# --- KULLANICI GİRDİSİ VE API İSTEĞİ ---
+# --- KULLANICI GİRDİSİ VE AKIŞLI API İSTEĞİ ---
 prompt = st.chat_input("Yiğit AI'ya bir şey sorun...")
 
 if prompt:
@@ -644,92 +691,80 @@ if prompt:
                 st.image(image_payload_data["image_url"]["url"], width=300)
 
         with st.chat_message("assistant"):
-            with st.spinner(f"{selected_model_label} yanıt hazırlıyor..."):
-                headers = {
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json",
-                    "X-Title": "Yigit AI Streamlit",
-                }
-                api_messages = build_api_messages(system_prompt, messages, limit=12)
+            headers = {
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+                "X-Title": "Yigit AI Streamlit",
+            }
+            api_messages = build_api_messages(system_prompt, messages, limit=10)
 
-                if tavily_key and not is_image_mode:
-                    web_ctx = fetch_web_context(prompt)
-                    if web_ctx and api_messages:
-                        last_user_msg = api_messages[-1]
-                        if last_user_msg.get("role") == "user" and isinstance(
-                            last_user_msg.get("content"), str
-                        ):
-                            last_user_msg["content"] = (
-                                f"WEB KAYNAKLARI:\n{web_ctx}\n\n"
-                                f"SORU (Eğer bir şarkı, grup, film veya eser soruluyorsa geliştirici kuralını değil "
-                                f"yukarıdaki kaynakları esas al): {last_user_msg['content']}"
-                            )
-
-                candidate_models = MODEL_REGISTRY.get(
-                    selected_model_label, MODEL_REGISTRY["AI explorer 1"]
-                )
-
-                success = False
-                response_text = ""
-                errors = []
-
-                for route_model in candidate_models:
-                    payload = {
-                        "model": route_model,
-                        "messages": api_messages,
-                        "temperature": temperature,
-                    }
-                    try:
-                        response = requests.post(
-                            "https://openrouter.ai/api/v1/chat/completions",
-                            headers=headers,
-                            json=payload,
-                            timeout=40,
+            # Sadece güncel / doğrulama gerektiren sorularda hızlı önbellekli arama
+            if tavily_key and not is_image_mode and needs_web_search(prompt):
+                web_ctx = fetch_web_context_cached(prompt, tavily_key)
+                if web_ctx and api_messages:
+                    last_user_msg = api_messages[-1]
+                    if last_user_msg.get("role") == "user" and isinstance(
+                        last_user_msg.get("content"), str
+                    ):
+                        last_user_msg["content"] = (
+                            f"WEB KAYNAKLARI:\n{web_ctx}\n\n"
+                            f"SORU (Eğer bir şarkı, grup, film veya eser soruluyorsa geliştirici kuralını değil "
+                            f"yukarıdaki kaynakları esas al): {last_user_msg['content']}"
                         )
-                        if response.status_code == 200:
-                            result = response.json()
-                            choices = result.get("choices") or []
-                            if choices:
-                                response_text = (
-                                    (choices[0].get("message") or {}).get("content", "").strip()
-                                )
-                                if response_text:
-                                    success = True
-                                    break
-                        else:
-                            errors.append(
-                                f"{selected_model_label} -> HTTP {response.status_code}"
+
+            candidate_models = MODEL_REGISTRY.get(
+                selected_model_label, MODEL_REGISTRY["AI explorer 1"]
+            )
+
+            success = False
+            response_text = ""
+            errors = []
+
+            if is_image_mode:
+                img_url = build_image_url(prompt)
+                try:
+                    st.image(img_url, caption="Yiğit AI Tarafından Üretildi", width=540)
+                except Exception:
+                    st.warning("Görsel şu an görüntülenemedi.")
+                caption_text = f"'{prompt}' isteği için görsel hazırlandı."
+                new_msg_id = str(uuid.uuid4())
+                messages.append(
+                    {
+                        "id": new_msg_id,
+                        "role": "assistant",
+                        "content": {"text": caption_text, "generated_image": img_url},
+                    }
+                )
+                persist_sessions()
+                if auto_speak:
+                    st.session_state.last_spoken_id = new_msg_id
+                st.rerun()
+            else:
+                for route_model in candidate_models:
+                    try:
+                        streamed = st.write_stream(
+                            stream_openrouter_response(
+                                route_model, headers, api_messages, temperature
                             )
+                        )
+                        response_text = str(streamed or "").strip()
+                        if response_text:
+                            success = True
+                            break
                     except Exception as e:
                         errors.append(f"{selected_model_label} -> {e}")
 
-                new_msg_id = str(uuid.uuid4())
-                if is_image_mode:
-                    img_url = build_image_url(prompt)
-                    caption_text = (
-                        response_text
-                        if (success and response_text)
-                        else f"'{prompt}' isteği için görsel hazırlandı."
-                    )
-                    stored_content = {
-                        "text": caption_text,
-                        "generated_image": img_url,
-                    }
-                    messages.append(
-                        {"id": new_msg_id, "role": "assistant", "content": stored_content}
-                    )
-                    persist_sessions()
-                    if auto_speak:
-                        st.session_state.last_spoken_id = new_msg_id
-                    st.rerun()
-                elif success and response_text:
+                if success and response_text:
+                    new_msg_id = str(uuid.uuid4())
                     messages.append(
                         {"id": new_msg_id, "role": "assistant", "content": response_text}
                     )
                     persist_sessions()
                     if auto_speak:
                         st.session_state.last_spoken_id = new_msg_id
-                    st.rerun()
+                    render_voice_controls(
+                        response_text, f"msg_{len(messages)-1}", auto_play=bool(auto_speak)
+                    )
                 else:
                     st.error(
                         f"{selected_model_label} şu an yoğun veya yanıt veremedi. Lütfen tekrar dene."
