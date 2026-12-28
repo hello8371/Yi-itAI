@@ -193,6 +193,7 @@ def fetch_web_context_cached(query: str, key: str, max_results: int = 3) -> str:
         )
         if resp.status_code != 200:
             return ""
+        resp.encoding = "utf-8"
         items = resp.json().get("results") or []
         lines = []
         for r in items[:max_results]:
@@ -221,10 +222,14 @@ def stream_openrouter_response(route_model, headers, api_messages, temperature):
     ) as resp:
         if resp.status_code != 200:
             raise RuntimeError(f"HTTP {resp.status_code}")
-        for raw_line in resp.iter_lines(decode_unicode=True):
-            if not raw_line or not raw_line.startswith("data:"):
+        resp.encoding = "utf-8"
+        for raw_line in resp.iter_lines(decode_unicode=False):
+            if not raw_line:
                 continue
-            data_str = raw_line[5:].strip()
+            line_str = raw_line.decode("utf-8", errors="replace")
+            if not line_str.startswith("data:"):
+                continue
+            data_str = line_str[5:].strip()
             if data_str == "[DONE]":
                 break
             try:
@@ -698,7 +703,6 @@ if prompt:
             }
             api_messages = build_api_messages(system_prompt, messages, limit=10)
 
-            # Sadece güncel / doğrulama gerektiren sorularda hızlı önbellekli arama
             if tavily_key and not is_image_mode and needs_web_search(prompt):
                 web_ctx = fetch_web_context_cached(prompt, tavily_key)
                 if web_ctx and api_messages:
