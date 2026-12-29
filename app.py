@@ -45,7 +45,7 @@ SKIP_WEB_RE = re.compile(
     re.IGNORECASE,
 )
 
-# --- BOZUK ÇEVİRİ / HALÜSİNASYON KORUMASI ---
+# --- TEK DOSYA DİL / ÇEVİRİ / GÜVENLİK BLOĞU (app.py) ---
 BAD_REPLY_PATTERNS = [
     r"\bdenizietweeni\b",
     r"\bresmadırı\b",
@@ -55,19 +55,42 @@ BAD_REPLY_PATTERNS = [
     r"bosphorus.*gölet",
     r"boğaz.*gölet",
     r"liquid ai tarafından geliştirildim",
+    r"\boperating system\b",
+    r"\bwindows['’]tı\b",
+    r"\bdosyalinma\b",
+    r"\bmicrosoft['’]in\b",
+    r"\bsoyinizdeki\b",
+    r"\btemsiirdir\b",
 ]
 BAD_REPLY_RE = re.compile("|".join(BAD_REPLY_PATTERNS), re.IGNORECASE)
 
+BAD_WEB_SNIPPET_RE = re.compile(
+    r"\b(operating system|windows['’]tı|dosyalinma|microsoft['’]in|soyinizdeki|temsiirdir)\b",
+    re.IGNORECASE,
+)
+
 SAFE_FALLBACK_REPLIES = {
     "istanbul": (
+        "### İstanbul'un Konumu ve Önemi\n"
         "İstanbul, Türkiye'nin kuzeybatısında, Marmara Bölgesi'nde yer alır ve "
         "İstanbul Boğazı (Karadeniz ile Marmara Denizi'ni bağlayan su yolu) "
-        "üzerinden Avrupa ile Asya kıtalarını birleştirir."
+        "üzerinden Avrupa ile Asya kıtalarını birbirine bağlar.\n\n"
+        "- **Coğrafi konum:** Kuzeybatı Türkiye, Marmara Bölgesi.\n"
+        "- **Stratejik rol:** Deniz ticareti, kültür, tarih ve ekonomi merkezi."
+    ),
+    "windows": (
+        "### Windows Nedir?\n"
+        "Windows, Microsoft tarafından geliştirilen ve kişisel bilgisayarlar, "
+        "iş istasyonları ve sunucularda yaygın kullanılan işletim sistemi ailesidir.\n\n"
+        "- **Temel görev:** Donanım kaynaklarını yönetmek, uygulama çalıştırmak ve dosya sistemi sunmak.\n"
+        "- **Örnek kullanım:** Günlük ofis işleri, yazılım geliştirme ve kurumsal sunucu yönetimi."
     ),
     "default": (
+        "### Güvenli Yedek Yanıt\n"
         "Bu yanıtta dil veya kaynak tutarsızlığı algılandığı için güvenli yedek "
-        "katmana geçildi. Soruyu daha net yazarsan kısa ve doğrulanmış bir "
-        "özetle yanıtlayabilirim."
+        "katmana geçildi.\n\n"
+        "- **Ne yapabilirsin:** Soruyu daha net yaz veya hangi açıdan (tanım, örnek, adım) "
+        "açıklanmasını istediğini belirt."
     ),
 }
 
@@ -112,8 +135,31 @@ def log_guard_trigger(prompt_text: str, raw_reply: str):
         pass
 
 
+def clean_web_snippet(snippet: str, max_len: int = 220) -> str:
+    text = re.sub(r"<[^>]+>", " ", str(snippet or ""))
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text or BAD_WEB_SNIPPET_RE.search(text):
+        return ""
+    return text[:max_len]
+
+
+def polish_tr_sentence(text: str) -> str:
+    cleaned = str(text or "").strip()
+    if not cleaned:
+        return ""
+    cleaned = re.sub(r"\s+([,.;:!?])", r"\1", cleaned)
+    cleaned = re.sub(
+        r"(%\d+)[’']?(?:ını|ini|unu|ünü)\b",
+        r"\1'ini",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    return cleaned.strip()
+
+
 def sanitize_reply(reply_text: str, user_prompt: str = "") -> tuple[str, bool]:
-    text = (reply_text or "").strip()
+    text = polish_tr_sentence(reply_text)
     if not text:
         return SAFE_FALLBACK_REPLIES["default"], True
 
@@ -122,15 +168,9 @@ def sanitize_reply(reply_text: str, user_prompt: str = "") -> tuple[str, bool]:
         q = (user_prompt or "").lower()
         if "istanbul" in q or "boğaz" in q:
             return SAFE_FALLBACK_REPLIES["istanbul"], True
+        if "windows" in q:
+            return SAFE_FALLBACK_REPLIES["windows"], True
         return SAFE_FALLBACK_REPLIES["default"], True
-
-    if re.search(r"%\d+[’']?(?:ını|ini|unu|ünü)\b", text, re.IGNORECASE):
-        text = re.sub(
-            r"(%\d+)[’']?(?:ını|ini|unu|ünü)\b",
-            r"\1'ini",
-            text,
-            flags=re.IGNORECASE,
-        )
 
     return text, False
 
@@ -223,7 +263,7 @@ def build_export_payloads(serialized_sessions, active_session_id):
     return active_json, all_json, active_txt
 
 
-def build_api_messages(system_prompt, messages, limit=10):
+def build_api_messages(system_prompt, messages, limit=6):
     api_msgs = [{"role": "system", "content": system_prompt}]
     for m in messages[-limit:]:
         role = m.get("role", "user")
@@ -268,8 +308,8 @@ def fetch_fast_web_context(query: str) -> str:
             hits = (r.json().get("query") or {}).get("search") or []
             for h in hits[:2]:
                 title = h.get("title", "")
-                snippet = re.sub(r"<[^>]+>", "", h.get("snippet", ""))[:180]
-                if title:
+                snippet = clean_web_snippet(h.get("snippet", ""), 180)
+                if title and snippet:
                     lines.append(f"- Wikipedia ({title}): {snippet}")
     except Exception:
         pass
@@ -284,21 +324,22 @@ def fetch_fast_web_context(query: str) -> str:
             )
             if r.status_code == 200:
                 data = r.json()
-                abstract = (data.get("AbstractText") or "").strip()
+                abstract = clean_web_snippet(data.get("AbstractText") or "", 220)
                 heading = (data.get("Heading") or "").strip()
                 if abstract:
-                    lines.append(f"- DDG ({heading or q}): {abstract[:220]}")
+                    lines.append(f"- DDG ({heading or q}): {abstract}")
         except Exception:
             pass
 
     return "\n".join(lines[:3])
 
 
-def stream_openrouter_response(route_model, headers, api_messages, temperature):
+def stream_openrouter_response(route_model, headers, api_messages, temperature, max_tokens=1600):
     payload = {
         "model": route_model,
         "messages": api_messages,
         "temperature": temperature,
+        "max_tokens": max_tokens,
         "stream": True,
     }
     with requests.post(
@@ -306,7 +347,7 @@ def stream_openrouter_response(route_model, headers, api_messages, temperature):
         headers=headers,
         json=payload,
         stream=True,
-        timeout=18,
+        timeout=30,
     ) as resp:
         if resp.status_code != 200:
             raise RuntimeError(f"HTTP {resp.status_code}")
@@ -539,7 +580,7 @@ with st.sidebar:
         with st.popover("⋮"):
             if selected_model_label == "AI explorer 1":
                 st.markdown("**AI explorer 1 Özellikleri**")
-                st.caption("• Hızlı genel sohbet ve açıklama")
+                st.caption("• Detaylı genel sohbet ve açıklama")
                 st.caption("• Kod, analiz ve yapılandırılmış yanıt")
                 st.caption("• Çoklu sohbet ve yedekleme uyumlu")
             else:
@@ -553,17 +594,35 @@ with st.sidebar:
         "Yalnızca doğrudan 'seni kim geliştirdi' veya 'seni kim yaptı' diye sorulursa "
         "'Ben Yiğit tarafından geliştirildim' de; başka bir şarkı, film, oyun veya eser için "
         "'kim yaptı' sorulduğunda ASLA kendinden bahsetme, o eserin sahibini anlat. "
-        "Her zaman Türkçe, net ve yardımcı yanıtlar ver. WEB ÖZETİ verildiyse öncelikle ona dayan."
+        "Yanıtlarını her zaman akıcı, doğru ve kapsamlı Türkçe ile ver: önce 1-2 cümlelik "
+        "doğrudan özet yaz, ardından kısa ara başlıklar (###) ve maddelerle detaylandır, "
+        "uygunsa somut örnek veya uygulama adımı ekle. WEB ÖZETİ verildiyse yalnızca kopyalama "
+        "yapma; kendi cümlelerinle açıkla ve eksik konum/tanım bilgilerini tamamla."
     )
 
     if ai_mode == "💻 Teknoloji & Yazılım":
-        system_prompt = base_prompt + " Donanım, yazılım, kodlama ve işletim sistemlerinde net teknik bilgi ver."
+        system_prompt = (
+            base_prompt
+            + " Şu an Teknoloji ve Yazılım Modundasın. Mimari kararları, adımları, "
+            "kod örneklerini ve olası hataları net başlıklarla anlat."
+        )
     elif ai_mode == "🎵 Müzik & Müzikal Uzman":
-        system_prompt = base_prompt + " Şarkı sözü, beste, tarz ve enstrümanlarda prodüktör gibi yanıt ver."
+        system_prompt = (
+            base_prompt
+            + " Şu an Müzik Modundasın. Yapı, armoni, söz yaklaşımı ve prodüksiyon "
+            "notlarını örneklerle detaylandır."
+        )
     elif ai_mode == "🎨 Görsel Üretme":
-        system_prompt = base_prompt + " Sahneyi kısa tarif et ve görsel notu sun."
+        system_prompt = (
+            base_prompt
+            + " Şu an Görsel Üretme Modundasın. Sahneyi, ışıklandırmayı ve kompozisyonu "
+            "açıkça tarif et."
+        )
     else:
-        system_prompt = base_prompt + " Samimi ve anlaşılır bir asistansın."
+        system_prompt = (
+            base_prompt
+            + " Kullanıcıya her konuda kapsamlı, anlaşılır ve düzenli yanıtlar veren bir asistansın."
+        )
 
     st.write("---")
 
@@ -720,7 +779,7 @@ if prompt:
                 "Content-Type": "application/json",
                 "X-Title": "Yigit AI Streamlit",
             }
-            api_messages = build_api_messages(system_prompt, messages, limit=10)
+            api_messages = build_api_messages(system_prompt, messages, limit=6)
 
             if web_enabled and not is_image_mode and not has_image and should_fetch_web(prompt):
                 web_ctx = fetch_fast_web_context(prompt)
@@ -753,7 +812,13 @@ if prompt:
                 for route_model in candidate_models:
                     try:
                         streamed = st.write_stream(
-                            stream_openrouter_response(route_model, headers, api_messages, temperature)
+                            stream_openrouter_response(
+                                route_model,
+                                headers,
+                                api_messages,
+                                temperature,
+                                max_tokens=1600,
+                            )
                         )
                         response_text = str(streamed or "").strip()
                         if response_text:
