@@ -16,9 +16,8 @@ st.set_page_config(
     layout="wide",
 )
 
-# --- API ANAHTARLARI ---
-api_key = st.secrets.get("OPENROUTER_API_KEY", "")
-tavily_key = st.secrets.get("TAVILY_API_KEY", "")
+# --- API ANAHTARI (TAVILY KALDIRILDI) ---
+api_key = st.secrets.get("OPENROUTER_API_KEY", "") or os.getenv("OPENROUTER_API_KEY", "")
 
 # --- GİZLİ MODEL EŞLEMESİ ---
 MODEL_REGISTRY = {
@@ -33,12 +32,6 @@ MODEL_REGISTRY = {
         "meta-llama/llama-3.2-11b-vision-instruct:free",
     ],
 }
-
-WEB_TRIGGER_RE = re.compile(
-    r"\b(kim yaptı|hangi grup|şarkı|albüm|çıktı|ne zaman|haber|güncel|bugün|"
-    r"fiyat|sonuç|maç|seçim|2025|2026|manifest|tralala|kimdir|nerede)\b",
-    re.IGNORECASE,
-)
 
 # --- OTOMATİK SOHBET VE TERCİH KAYIT DOSYALARI ---
 SAVE_DIR = "saved_chats"
@@ -167,43 +160,6 @@ def build_api_messages(system_prompt, messages, limit=10):
             content = content.get("text", "")
         api_msgs.append({"role": role, "content": content})
     return api_msgs
-
-
-def needs_web_search(query: str) -> bool:
-    q = (query or "").strip()
-    if len(q) < 4:
-        return False
-    return bool(WEB_TRIGGER_RE.search(q))
-
-
-@st.cache_data(ttl=900, show_spinner=False)
-def fetch_web_context_cached(query: str, key: str, max_results: int = 3) -> str:
-    if not key:
-        return ""
-    try:
-        resp = requests.post(
-            "https://api.tavily.com/search",
-            json={
-                "api_key": key,
-                "query": query,
-                "max_results": max_results,
-                "include_answer": False,
-            },
-            timeout=4,
-        )
-        if resp.status_code != 200:
-            return ""
-        resp.encoding = "utf-8"
-        items = resp.json().get("results") or []
-        lines = []
-        for r in items[:max_results]:
-            title = r.get("title", "Kaynak")
-            url = r.get("url", "")
-            snippet = (r.get("content") or "")[:220].replace("\n", " ")
-            lines.append(f"- {title} ({url}): {snippet}")
-        return "\n".join(lines)
-    except Exception:
-        return ""
 
 
 def stream_openrouter_response(route_model, headers, api_messages, temperature):
@@ -470,7 +426,7 @@ with st.sidebar:
         "Yalnızca doğrudan 'seni kim geliştirdi' veya 'seni kim yaptı' diye sorulursa "
         "'Ben Yiğit tarafından geliştirildim' de; başka bir şarkı, film, oyun veya eser için "
         "'kim yaptı' sorulduğunda ASLA kendinden bahsetme, o eserin sahibini araştırıp anlat. "
-        "Her zaman Türkçe, net ve yardımcı yanıtlar ver. WEB KAYNAKLARI verildiyse öncelikle onlara dayan."
+        "Her zaman Türkçe, net ve yardımcı yanıtlar ver."
     )
 
     if ai_mode == "💻 Teknoloji & Yazılım":
@@ -703,19 +659,6 @@ if prompt:
             }
             api_messages = build_api_messages(system_prompt, messages, limit=10)
 
-            if tavily_key and not is_image_mode and needs_web_search(prompt):
-                web_ctx = fetch_web_context_cached(prompt, tavily_key)
-                if web_ctx and api_messages:
-                    last_user_msg = api_messages[-1]
-                    if last_user_msg.get("role") == "user" and isinstance(
-                        last_user_msg.get("content"), str
-                    ):
-                        last_user_msg["content"] = (
-                            f"WEB KAYNAKLARI:\n{web_ctx}\n\n"
-                            f"SORU (Eğer bir şarkı, grup, film veya eser soruluyorsa geliştirici kuralını değil "
-                            f"yukarıdaki kaynakları esas al): {last_user_msg['content']}"
-                        )
-
             candidate_models = MODEL_REGISTRY.get(
                 selected_model_label, MODEL_REGISTRY["AI explorer 1"]
             )
@@ -756,7 +699,7 @@ if prompt:
                             success = True
                             break
                     except Exception as e:
-                        errors.append(f"{selected_model_label} -> {e}")
+                        errors.append(f"{route_model} -> {e}")
 
                 if success and response_text:
                     new_msg_id = str(uuid.uuid4())
