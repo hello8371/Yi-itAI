@@ -16,7 +16,7 @@ st.set_page_config(
     layout="wide",
 )
 
-# --- API ANAHTARI (TAVILY KALDIRILDI) ---
+# --- API ANAHTARI (TAVILY YOK) ---
 api_key = st.secrets.get("OPENROUTER_API_KEY", "") or os.getenv("OPENROUTER_API_KEY", "")
 
 # --- GİZLİ MODEL EŞLEMESİ ---
@@ -32,6 +32,18 @@ MODEL_REGISTRY = {
         "meta-llama/llama-3.2-11b-vision-instruct:free",
     ],
 }
+
+# Yalnızca gerçek dış bilgi gerektiren sorgularda tetiklenir
+WEB_TRIGGER_RE = re.compile(
+    r"\b(nedir|kimdir|ne zaman|nerede|hangi yıl|başkent|nüfus|tarihi|özeti|haber|sonuç|2025|2026)\b",
+    re.IGNORECASE,
+)
+
+# Kimlik / kota / sistem sorularını webden koru
+SKIP_WEB_RE = re.compile(
+    r"\b(seni kim|adın ne|yiğit ai|kota|limit|yavaş|nasıl çalış|kod yaz|özetle|çevir)\b",
+    re.IGNORECASE,
+)
 
 # --- OTOMATİK SOHBET VE TERCİH KAYIT DOSYALARI ---
 SAVE_DIR = "saved_chats"
@@ -162,6 +174,67 @@ def build_api_messages(system_prompt, messages, limit=10):
     return api_msgs
 
 
+def should_fetch_web(query: str) -> bool:
+    q = (query or "").strip()
+    if len(q) < 5 or SKIP_WEB_RE.search(q):
+        return False
+    return bool(WEB_TRIGGER_RE.search(q))
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def fetch_fast_web_context(query: str) -> str:
+    """Anahtarsız, kısa zaman aşımlı (3 sn) Wikipedia + DuckDuckGo özet katmanı."""
+    q = " ".join((query or "").split())[:120]
+    if not q:
+        return ""
+    lines = []
+
+    # 1. Türkçe Wikipedia özet araması
+    try:
+        r = requests.get(
+            "https://tr.wikipedia.org/w/api.php",
+            params={
+                "action": "query",
+                "list": "search",
+                "srsearch": q,
+                "srlimit": 2,
+                "format": "json",
+                "utf8": 1,
+            },
+            headers={"User-Agent": "YigitAI/1.0"},
+            timeout=3,
+        )
+        if r.status_code == 200:
+            hits = (r.json().get("query") or {}).get("search") or []
+            for h in hits[:2]:
+                title = h.get("title", "")
+                snippet = re.sub(r"<[^>]+>", "", h.get("snippet", ""))[:180]
+                if title:
+                    lines.append(f"- Wikipedia ({title}): {snippet}")
+    except Exception:
+        pass
+
+    # 2. Yedek: DuckDuckGo Instant Answer
+    if not lines:
+        try:
+            r = requests.get(
+                "https://api.duckduckgo.com/",
+                params={"q": q, "format": "json", "no_html": 1, "skip_disambig": 1},
+                headers={"User-Agent": "YigitAI/1.0"},
+                timeout=3,
+            )
+            if r.status_code == 200:
+                data = r.json()
+                abstract = (data.get("AbstractText") or "").strip()
+                heading = (data.get("Heading") or "").strip()
+                if abstract:
+                    lines.append(f"- DDG ({heading or q}): {abstract[:220]}")
+        except Exception:
+            pass
+
+    return "\n".join(lines[:3])
+
+
 def stream_openrouter_response(route_model, headers, api_messages, temperature):
     payload = {
         "model": route_model,
@@ -288,7 +361,6 @@ def build_image_url(prompt_text):
     return f"https://image.pollinations.ai/prompt/{encoded}?width=1024&height=1024&seed={seed}&nologo=true"
 
 
-# --- YENİLİKLER PENCERESİ ---
 @st.dialog("Yenilikler")
 def show_whats_new_dialog():
     st.markdown(
@@ -313,7 +385,6 @@ Yeni modeller: AI explorer 1 ve Yiğit Bling 1 çıktı. Yiğit AI'yı daha hız
             st.rerun()
 
 
-# --- SESSION STATES ---
 if "ui_prefs" not in st.session_state:
     st.session_state.ui_prefs = load_prefs()
 
@@ -358,7 +429,6 @@ with st.sidebar:
         st.rerun()
     st.write("---")
 
-    # 0. ÇOKLU SOHBET OTURUMLARI
     st.subheader("💬 Kayıtlı Sohbetler")
     if st.button("➕ Yeni Sohbet", use_container_width=True, type="primary"):
         new_id = str(uuid.uuid4())
@@ -387,7 +457,6 @@ with st.sidebar:
 
     st.write("---")
 
-    # 1. ÇALIŞMA MODU
     st.subheader("🎯 Çalışma Modu")
     ai_mode = st.selectbox(
         "Uzmanlık Alanı Seçin:",
@@ -399,7 +468,6 @@ with st.sidebar:
         ],
     )
 
-    # 2. MODEL SEÇİMİ + ÜÇ NOKTA ÖZELLİK MENÜSÜ
     st.subheader("💎 Model Seçimi")
     col_model, col_menu = st.columns([0.82, 0.18], vertical_alignment="bottom")
     with col_model:
@@ -425,52 +493,32 @@ with st.sidebar:
         "Senin adın Yiğit AI. Yalnızca doğrudan 'senin adın ne' diye sorulursa 'Ben Yiğit AI' de. "
         "Yalnızca doğrudan 'seni kim geliştirdi' veya 'seni kim yaptı' diye sorulursa "
         "'Ben Yiğit tarafından geliştirildim' de; başka bir şarkı, film, oyun veya eser için "
-        "'kim yaptı' sorulduğunda ASLA kendinden bahsetme, o eserin sahibini araştırıp anlat. "
-        "Her zaman Türkçe, net ve yardımcı yanıtlar ver."
+        "'kim yaptı' sorulduğunda ASLA kendinden bahsetme, o eserin sahibini anlat. "
+        "Her zaman Türkçe, net ve yardımcı yanıtlar ver. WEB ÖZETİ verildiyse öncelikle ona dayan."
     )
 
     if ai_mode == "💻 Teknoloji & Yazılım":
-        system_prompt = (
-            base_prompt
-            + " Şu an Teknoloji ve Yazılım Modundasın. Donanım, yazılım, kodlama, "
-            "işletim sistemleri ve teknoloji konularında derinlemesine teknik bilgi ver."
-        )
+        system_prompt = base_prompt + " Donanım, yazılım, kodlama ve işletim sistemlerinde net teknik bilgi ver."
     elif ai_mode == "🎵 Müzik & Müzikal Uzman":
-        system_prompt = (
-            base_prompt
-            + " Şu an Müzik Modundasın. Şarkı sözü yazımı, beste yapıları, "
-            "müzik tarzları ve enstrümanlar konusunda uzman bir prodüktör gibi yanıt ver."
-        )
+        system_prompt = base_prompt + " Şarkı sözü, beste, tarz ve enstrümanlarda prodüktör gibi yanıt ver."
     elif ai_mode == "🎨 Görsel Üretme":
-        system_prompt = (
-            base_prompt
-            + " Şu an Görsel Üretme Modundasın. Kullanıcının istediği sahneyi kısaca tarif et "
-            "ve üretilen görsel için açıklayıcı bir not sun."
-        )
+        system_prompt = base_prompt + " Sahneyi kısa tarif et ve görsel notu sun."
     else:
-        system_prompt = (
-            base_prompt
-            + " Kullanıcıya her konuda yardımcı olan samimi ve anlaşılır bir asistansın."
-        )
+        system_prompt = base_prompt + " Samimi ve anlaşılır bir asistansın."
 
     st.write("---")
 
-    # 3. YANIT & SES AYARLARI
     st.subheader("⚙️ Yanıt ve Ses Ayarları")
-    temperature = st.slider(
-        "Yaratıcılık / Esneklik:", min_value=0.1, max_value=1.0, value=0.7, step=0.1
-    )
+    temperature = st.slider("Yaratıcılık / Esneklik:", min_value=0.1, max_value=1.0, value=0.7, step=0.1)
     auto_speak = st.checkbox("Yanıtları otomatik sesli oku", value=False)
+    web_enabled = st.checkbox("Hızlı web özeti (Wikipedia/DDG)", value=True)
 
     st.write("---")
 
-    # 4. YEDEKLEME VE GERİ YÜKLEME
     st.subheader("📜 Sohbet Yedekleme")
     active_session = st.session_state.sessions[st.session_state.current_session_id]
 
-    uploaded_history = st.file_uploader(
-        "📥 Eski Sohbeti Yükle (.json)", type=["json"], key="history_upload"
-    )
+    uploaded_history = st.file_uploader("📥 Eski Sohbeti Yükle (.json)", type=["json"], key="history_upload")
     if uploaded_history is not None:
         try:
             loaded_data = json.load(uploaded_history)
@@ -496,34 +544,12 @@ with st.sidebar:
         except Exception:
             st.error("Geçersiz dosya.")
 
-    serialized_store = json.dumps(
-        sanitize_sessions_for_storage(st.session_state.sessions), ensure_ascii=False
-    )
-    json_history, all_json_history, txt_history = build_export_payloads(
-        serialized_store, st.session_state.current_session_id
-    )
+    serialized_store = json.dumps(sanitize_sessions_for_storage(st.session_state.sessions), ensure_ascii=False)
+    json_history, all_json_history, txt_history = build_export_payloads(serialized_store, st.session_state.current_session_id)
 
-    st.download_button(
-        label="💾 Bu Sohbeti İndir (.json)",
-        data=json_history,
-        file_name="yigit_ai_sohbet_yedegi.json",
-        mime="application/json",
-        use_container_width=True,
-    )
-    st.download_button(
-        label="📦 Tüm Sohbetleri İndir (.json)",
-        data=all_json_history,
-        file_name="yigit_ai_tum_sohbetler.json",
-        mime="application/json",
-        use_container_width=True,
-    )
-    st.download_button(
-        label="📄 Metin Olarak İndir (.txt)",
-        data=txt_history,
-        file_name="yigit_ai_sohbet_gecmisi.txt",
-        mime="text/plain",
-        use_container_width=True,
-    )
+    st.download_button("💾 Bu Sohbeti İndir (.json)", json_history, "yigit_ai_sohbet_yedegi.json", "application/json", use_container_width=True)
+    st.download_button("📦 Tüm Sohbetleri İndir (.json)", all_json_history, "yigit_ai_tum_sohbetler.json", "application/json", use_container_width=True)
+    st.download_button("📄 Metin Olarak İndir (.txt)", txt_history, "yigit_ai_sohbet_gecmisi.txt", "text/plain", use_container_width=True)
 
     st.write("---")
     if st.button("🧹 Aktif Sohbeti Temizle", use_container_width=True):
@@ -542,15 +568,11 @@ st.write(
     f"Mod: **{ai_mode}** | Model: **{selected_model_label}** | Mesaj: **{len(messages)}**"
 )
 
-# --- DOSYA VE GÖRSEL YÜKLEME ---
 file_info = ""
 image_payload_data = None
 
 with st.expander("📁 Dosya & Görsel Analiz Köşesi"):
-    uploaded_file = st.file_uploader(
-        "Görsel (.jpg, .png) veya herhangi bir dosya yükleyin", type=None
-    )
-
+    uploaded_file = st.file_uploader("Görsel (.jpg, .png) veya herhangi bir dosya yükleyin", type=None)
     if uploaded_file is not None:
         file_name = uploaded_file.name
         file_extension = file_name.split(".")[-1].lower() if "." in file_name else ""
@@ -575,7 +597,6 @@ with st.expander("📁 Dosya & Görsel Analiz Köşesi"):
         except Exception as e:
             st.error(f"Hata: {str(e)}")
 
-# --- MESAJLARI EKRANA YAZDIRMA ---
 for idx, message in enumerate(messages):
     role = message.get("role", "assistant")
     with st.chat_message(role):
@@ -583,11 +604,7 @@ for idx, message in enumerate(messages):
         if isinstance(content, dict):
             if content.get("generated_image"):
                 try:
-                    st.image(
-                        content["generated_image"],
-                        caption="Yiğit AI Tarafından Üretildi",
-                        width=540,
-                    )
+                    st.image(content["generated_image"], caption="Yiğit AI Tarafından Üretildi", width=540)
                 except Exception:
                     st.warning("Görsel şu an görüntülenemedi.")
             st.markdown(content.get("text", ""))
@@ -607,41 +624,28 @@ for idx, message in enumerate(messages):
             if should_auto:
                 st.session_state.last_spoken_id = ""
 
-# --- MİKROFONLA SESLİ GİRİŞ ---
 render_mic_input()
 
-# --- KULLANICI GİRDİSİ VE AKIŞLI API İSTEĞİ ---
 prompt = st.chat_input("Yiğit AI'ya bir şey sorun...")
 
 if prompt:
     if not api_key:
-        st.error(
-            "API anahtarı bulunamadı! Streamlit Secrets bölümüne `OPENROUTER_API_KEY` ekleyin."
-        )
+        st.error("API anahtarı bulunamadı! Streamlit Secrets bölümüne `OPENROUTER_API_KEY` ekleyin.")
     else:
         if len(messages) == 0:
             active_session["title"] = prompt.strip()[:28] or "Yeni Sohbet"
 
-        image_keywords = [
-            "görsel üret", "resim çiz", "görsel çiz", "resim oluştur", "görsel oluştur"
-        ]
-        is_image_mode = ai_mode == "🎨 Görsel Üretme" or any(
-            k in prompt.lower() for k in image_keywords
-        )
+        image_keywords = ["görsel üret", "resim çiz", "görsel çiz", "resim oluştur", "görsel oluştur"]
+        is_image_mode = ai_mode == "🎨 Görsel Üretme" or any(k in prompt.lower() for k in image_keywords)
 
         has_image = image_payload_data is not None
         if has_image:
             user_content_structure = [
-                {
-                    "type": "text",
-                    "text": f"{file_info}\n\n{prompt}".strip() if file_info else prompt,
-                },
+                {"type": "text", "text": f"{file_info}\n\n{prompt}".strip() if file_info else prompt},
                 image_payload_data,
             ]
         else:
-            user_content_structure = (
-                f"{file_info}\n\n--- KULLANICI SORUSU ---\n{prompt}" if file_info else prompt
-            )
+            user_content_structure = f"{file_info}\n\n--- KULLANICI SORUSU ---\n{prompt}" if file_info else prompt
 
         messages.append({"role": "user", "content": user_content_structure})
         persist_sessions()
@@ -659,10 +663,16 @@ if prompt:
             }
             api_messages = build_api_messages(system_prompt, messages, limit=10)
 
-            candidate_models = MODEL_REGISTRY.get(
-                selected_model_label, MODEL_REGISTRY["AI explorer 1"]
-            )
+            if web_enabled and not is_image_mode and not has_image and should_fetch_web(prompt):
+                web_ctx = fetch_fast_web_context(prompt)
+                if web_ctx and api_messages:
+                    last_user_msg = api_messages[-1]
+                    if isinstance(last_user_msg.get("content"), str):
+                        last_user_msg["content"] = (
+                            f"WEB ÖZETİ:\n{web_ctx}\n\nSORU: {last_user_msg['content']}"
+                        )
 
+            candidate_models = MODEL_REGISTRY.get(selected_model_label, MODEL_REGISTRY["AI explorer 1"])
             success = False
             response_text = ""
             errors = []
@@ -675,13 +685,7 @@ if prompt:
                     st.warning("Görsel şu an görüntülenemedi.")
                 caption_text = f"'{prompt}' isteği için görsel hazırlandı."
                 new_msg_id = str(uuid.uuid4())
-                messages.append(
-                    {
-                        "id": new_msg_id,
-                        "role": "assistant",
-                        "content": {"text": caption_text, "generated_image": img_url},
-                    }
-                )
+                messages.append({"id": new_msg_id, "role": "assistant", "content": {"text": caption_text, "generated_image": img_url}})
                 persist_sessions()
                 if auto_speak:
                     st.session_state.last_spoken_id = new_msg_id
@@ -690,9 +694,7 @@ if prompt:
                 for route_model in candidate_models:
                     try:
                         streamed = st.write_stream(
-                            stream_openrouter_response(
-                                route_model, headers, api_messages, temperature
-                            )
+                            stream_openrouter_response(route_model, headers, api_messages, temperature)
                         )
                         response_text = str(streamed or "").strip()
                         if response_text:
@@ -703,19 +705,13 @@ if prompt:
 
                 if success and response_text:
                     new_msg_id = str(uuid.uuid4())
-                    messages.append(
-                        {"id": new_msg_id, "role": "assistant", "content": response_text}
-                    )
+                    messages.append({"id": new_msg_id, "role": "assistant", "content": response_text})
                     persist_sessions()
                     if auto_speak:
                         st.session_state.last_spoken_id = new_msg_id
-                    render_voice_controls(
-                        response_text, f"msg_{len(messages)-1}", auto_play=bool(auto_speak)
-                    )
+                    render_voice_controls(response_text, f"msg_{len(messages)-1}", auto_play=bool(auto_speak))
                 else:
-                    st.error(
-                        f"{selected_model_label} şu an yoğun veya yanıt veremedi. Lütfen tekrar dene."
-                    )
+                    st.error(f"{selected_model_label} şu an yoğun veya yanıt veremedi. Lütfen tekrar dene.")
                     if errors:
                         with st.expander("Teknik Detay"):
                             st.code("\n".join(errors))
