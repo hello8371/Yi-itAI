@@ -45,11 +45,38 @@ SKIP_WEB_RE = re.compile(
     re.IGNORECASE,
 )
 
+# --- BOZUK ÇEVİRİ / HALÜSİNASYON KORUMASI ---
+BAD_REPLY_PATTERNS = [
+    r"\bdenizietweeni\b",
+    r"\bresmadırı\b",
+    r"\byuvan\b",
+    r"\bevresel sürecin uzunluğu\b",
+    r"\bcevap tavanımda\b",
+    r"bosphorus.*gölet",
+    r"boğaz.*gölet",
+    r"liquid ai tarafından geliştirildim",
+]
+BAD_REPLY_RE = re.compile("|".join(BAD_REPLY_PATTERNS), re.IGNORECASE)
+
+SAFE_FALLBACK_REPLIES = {
+    "istanbul": (
+        "İstanbul, Türkiye'nin kuzeybatısında, Marmara Bölgesi'nde yer alır ve "
+        "İstanbul Boğazı (Karadeniz ile Marmara Denizi'ni bağlayan su yolu) "
+        "üzerinden Avrupa ile Asya kıtalarını birleştirir."
+    ),
+    "default": (
+        "Bu yanıtta dil veya kaynak tutarsızlığı algılandığı için güvenli yedek "
+        "katmana geçildi. Soruyu daha net yazarsan kısa ve doğrulanmış bir "
+        "özetle yanıtlayabilirim."
+    ),
+}
+
 # --- OTOMATİK SOHBET VE TERCİH KAYIT DOSYALARI ---
 SAVE_DIR = "saved_chats"
 os.makedirs(SAVE_DIR, exist_ok=True)
 STORE_FILE = os.path.join(SAVE_DIR, "yigit_ai_sessions.json")
 PREFS_FILE = os.path.join(SAVE_DIR, "ui_prefs.json")
+GUARD_LOG_FILE = os.path.join(SAVE_DIR, "guard_triggers.log")
 
 
 def load_prefs():
@@ -71,6 +98,41 @@ def save_prefs(prefs):
             json.dump(prefs, f, ensure_ascii=False, indent=2)
     except Exception:
         pass
+
+
+def log_guard_trigger(prompt_text: str, raw_reply: str):
+    try:
+        entry = {
+            "prompt": (prompt_text or "")[:300],
+            "raw_reply": (raw_reply or "")[:500],
+        }
+        with open(GUARD_LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+def sanitize_reply(reply_text: str, user_prompt: str = "") -> tuple[str, bool]:
+    text = (reply_text or "").strip()
+    if not text:
+        return SAFE_FALLBACK_REPLIES["default"], True
+
+    if BAD_REPLY_RE.search(text):
+        log_guard_trigger(user_prompt, text)
+        q = (user_prompt or "").lower()
+        if "istanbul" in q or "boğaz" in q:
+            return SAFE_FALLBACK_REPLIES["istanbul"], True
+        return SAFE_FALLBACK_REPLIES["default"], True
+
+    if re.search(r"%\d+[’']?(?:ını|ini|unu|ünü)\b", text, re.IGNORECASE):
+        text = re.sub(
+            r"(%\d+)[’']?(?:ını|ini|unu|ünü)\b",
+            r"\1'ini",
+            text,
+            flags=re.IGNORECASE,
+        )
+
+    return text, False
 
 
 def sanitize_content_for_storage(content):
@@ -183,13 +245,11 @@ def should_fetch_web(query: str) -> bool:
 
 @st.cache_data(ttl=900, show_spinner=False)
 def fetch_fast_web_context(query: str) -> str:
-    """Anahtarsız, kısa zaman aşımlı (3 sn) Wikipedia + DuckDuckGo özet katmanı."""
     q = " ".join((query or "").split())[:120]
     if not q:
         return ""
     lines = []
 
-    # 1. Türkçe Wikipedia özet araması
     try:
         r = requests.get(
             "https://tr.wikipedia.org/w/api.php",
@@ -214,7 +274,6 @@ def fetch_fast_web_context(query: str) -> str:
     except Exception:
         pass
 
-    # 2. Yedek: DuckDuckGo Instant Answer
     if not lines:
         try:
             r = requests.get(
@@ -704,12 +763,17 @@ if prompt:
                         errors.append(f"{route_model} -> {e}")
 
                 if success and response_text:
+                    clean_reply, used_guard = sanitize_reply(response_text, prompt)
+                    if used_guard:
+                        st.warning("Bozuk çeviri/halüsinasyon filtresi tetiklendi; güvenli yedek yanıt gösterildi.")
+                        st.markdown(clean_reply)
+
                     new_msg_id = str(uuid.uuid4())
-                    messages.append({"id": new_msg_id, "role": "assistant", "content": response_text})
+                    messages.append({"id": new_msg_id, "role": "assistant", "content": clean_reply})
                     persist_sessions()
                     if auto_speak:
                         st.session_state.last_spoken_id = new_msg_id
-                    render_voice_controls(response_text, f"msg_{len(messages)-1}", auto_play=bool(auto_speak))
+                    render_voice_controls(clean_reply, f"msg_{len(messages)-1}", auto_play=bool(auto_speak))
                 else:
                     st.error(f"{selected_model_label} şu an yoğun veya yanıt veremedi. Lütfen tekrar dene.")
                     if errors:
