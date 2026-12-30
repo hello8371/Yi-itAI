@@ -1,10 +1,12 @@
 import base64
+from datetime import datetime
 import json
 import os
 import random
 import re
 import urllib.parse
 import uuid
+from zoneinfo import ZoneInfo
 import requests
 import streamlit as st
 import streamlit.components.v1 as components
@@ -102,6 +104,13 @@ PREFS_FILE = os.path.join(SAVE_DIR, "ui_prefs.json")
 GUARD_LOG_FILE = os.path.join(SAVE_DIR, "guard_triggers.log")
 
 
+def now_hhmm() -> str:
+    try:
+        return datetime.now(ZoneInfo("Europe/Istanbul")).strftime("%H:%M")
+    except Exception:
+        return datetime.now().strftime("%H:%M")
+
+
 def load_prefs():
     if not os.path.exists(PREFS_FILE):
         return {"hide_whats_new": False}
@@ -126,6 +135,7 @@ def save_prefs(prefs):
 def log_guard_trigger(prompt_text: str, raw_reply: str):
     try:
         entry = {
+            "time": now_hhmm(),
             "prompt": (prompt_text or "")[:300],
             "raw_reply": (raw_reply or "")[:500],
         }
@@ -196,13 +206,16 @@ def sanitize_sessions_for_storage(sessions):
         for m in s_data.get("messages", []):
             if not isinstance(m, dict):
                 continue
-            msgs.append(
-                {
-                    "id": m.get("id", str(uuid.uuid4())),
-                    "role": m.get("role", "assistant"),
-                    "content": sanitize_content_for_storage(m.get("content", "")),
-                }
-            )
+            msg_item = {
+                "id": m.get("id", str(uuid.uuid4())),
+                "role": m.get("role", "assistant"),
+                "content": sanitize_content_for_storage(m.get("content", "")),
+            }
+            if m.get("edited"):
+                msg_item["edited"] = True
+            if m.get("edited_at"):
+                msg_item["edited_at"] = str(m.get("edited_at"))[:8]
+            msgs.append(msg_item)
         safe[s_id] = {
             "title": str(s_data.get("title", "Yeni Sohbet"))[:60],
             "messages": msgs[-120:],
@@ -249,16 +262,36 @@ def extract_text(content):
     return str(content)
 
 
+def replace_text_in_content(content, new_text: str):
+    if isinstance(content, list):
+        updated = []
+        replaced = False
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "text" and not replaced:
+                updated.append({"type": "text", "text": new_text})
+                replaced = True
+            else:
+                updated.append(part)
+        if not replaced:
+            updated.insert(0, {"type": "text", "text": new_text})
+        return updated
+    return new_text
+
+
 @st.cache_data(show_spinner=False)
 def build_export_payloads(serialized_sessions, active_session_id):
     sessions = json.loads(serialized_sessions)
     active_msgs = sessions.get(active_session_id, {}).get("messages", [])
     active_json = json.dumps(active_msgs, ensure_ascii=False, indent=2)
     all_json = json.dumps(sessions, ensure_ascii=False, indent=2)
-    txt_lines = [
-        f"{'Kullanıcı' if m.get('role') == 'user' else 'Yiğit AI'}: {extract_text(m.get('content', ''))}\n"
-        for m in active_msgs
-    ]
+    txt_lines = []
+    for m in active_msgs:
+        sender = "Kullanıcı" if m.get("role") == "user" else "Yiğit AI"
+        suffix = ""
+        if m.get("role") == "user" and m.get("edited"):
+            edited_at = str(m.get("edited_at") or "").strip()
+            suffix = f" [düzenlendi {edited_at}]".strip()
+        txt_lines.append(f"{sender}{suffix}: {extract_text(m.get('content', ''))}\n")
     active_txt = "\n".join(txt_lines) if txt_lines else "Henüz mesaj yok."
     return active_json, all_json, active_txt
 
@@ -485,6 +518,7 @@ Yeni modeller: AI explorer 1 ve Yiğit Bling 1 çıktı. Yiğit AI'yı daha hız
             st.rerun()
 
 
+# --- SESSION STATES ---
 if "ui_prefs" not in st.session_state:
     st.session_state.ui_prefs = load_prefs()
 
@@ -715,10 +749,21 @@ with st.expander("📁 Dosya & Görsel Analiz Köşesi"):
         except Exception as e:
             st.error(f"Hata: {str(e)}")
 
+# --- MESAJLARI EKRANA YAZDIRMA ---
 for idx, message in enumerate(messages):
     role = message.get("role", "assistant")
     with st.chat_message(role):
         content = message.get("content", "")
+        if role == "user" and message.get("edited"):
+            edited_at = str(message.get("edited_at") or "").strip()
+            badge_text = f"düzenlendi · {edited_at}" if edited_at else "düzenlendi"
+            st.markdown(
+                f'<span style="display:inline-block;background:#262b36;color:#cbd5e1;'
+                f'border:1px solid #475569;border-radius:999px;padding:1px 8px;'
+                f'font-size:11px;margin-bottom:4px;">{badge_text}</span>',
+                unsafe_allow_html=True,
+            )
+
         if isinstance(content, dict):
             if content.get("generated_image"):
                 try:
@@ -735,6 +780,39 @@ for idx, message in enumerate(messages):
         else:
             st.markdown(content)
 
+        if role == "user":
+            msg_id = message.get("id", f"{st.session_state.current_session_id}_{idx}")
+            with st.popover("✏️ Düzenle"):
+                current_txt = extract_text(content)
+                edited_txt = st.text_area(
+                    "Mesajı düzelt:",
+                    value=current_txt,
+                    key=f"edit_area_{msg_id}",
+                    height=90,
+                )
+                c_save, c_regen = st.columns(2)
+                with c_save:
+                    if st.button("Kaydet", key=f"save_edit_{msg_id}", use_container_width=True):
+                        clean_edited = (edited_txt or "").strip()
+                        if clean_edited:
+                            message["content"] = replace_text_in_content(content, clean_edited)
+                            message["edited"] = True
+                            message["edited_at"] = now_hhmm()
+                            persist_sessions()
+                            st.rerun()
+                with c_regen:
+                    if st.button("Kaydet & Yeniden Sor", key=f"regen_edit_{msg_id}", type="primary", use_container_width=True):
+                        clean_edited = (edited_txt or "").strip()
+                        if clean_edited:
+                            message["content"] = replace_text_in_content(content, clean_edited)
+                            message["edited"] = True
+                            message["edited_at"] = now_hhmm()
+                            del messages[idx + 1 :]
+                            st.session_state["pending_regen_prompt"] = clean_edited
+                            st.session_state["pending_regen_idx"] = idx
+                            persist_sessions()
+                            st.rerun()
+
         if role == "assistant":
             msg_id = message.get("id", f"{st.session_state.current_session_id}_{idx}")
             should_auto = bool(auto_speak and st.session_state.last_spoken_id == msg_id)
@@ -745,33 +823,55 @@ for idx, message in enumerate(messages):
 render_mic_input()
 
 prompt = st.chat_input("Yiğit AI'ya bir şey sorun...")
+pending_regen_prompt = st.session_state.pop("pending_regen_prompt", None)
+pending_regen_idx = st.session_state.pop("pending_regen_idx", None)
 
-if prompt:
+active_prompt = prompt or pending_regen_prompt
+is_regen = bool(pending_regen_prompt and not prompt)
+
+if active_prompt:
     if not api_key:
         st.error("API anahtarı bulunamadı! Streamlit Secrets bölümüne `OPENROUTER_API_KEY` ekleyin.")
     else:
         if len(messages) == 0:
-            active_session["title"] = prompt.strip()[:28] or "Yeni Sohbet"
+            active_session["title"] = active_prompt.strip()[:28] or "Yeni Sohbet"
 
         image_keywords = ["görsel üret", "resim çiz", "görsel çiz", "resim oluştur", "görsel oluştur"]
-        is_image_mode = ai_mode == "🎨 Görsel Üretme" or any(k in prompt.lower() for k in image_keywords)
+        is_image_mode = ai_mode == "🎨 Görsel Üretme" or any(k in active_prompt.lower() for k in image_keywords)
 
-        has_image = image_payload_data is not None
-        if has_image:
-            user_content_structure = [
-                {"type": "text", "text": f"{file_info}\n\n{prompt}".strip() if file_info else prompt},
-                image_payload_data,
-            ]
-        else:
-            user_content_structure = f"{file_info}\n\n--- KULLANICI SORUSU ---\n{prompt}" if file_info else prompt
-
-        messages.append({"role": "user", "content": user_content_structure})
-        persist_sessions()
-
-        with st.chat_message("user"):
-            st.markdown(prompt)
+        has_image = False
+        if not is_regen:
+            has_image = image_payload_data is not None
             if has_image:
-                st.image(image_payload_data["image_url"]["url"], width=300)
+                user_content_structure = [
+                    {"type": "text", "text": f"{file_info}\n\n{active_prompt}".strip() if file_info else active_prompt},
+                    image_payload_data,
+                ]
+            else:
+                user_content_structure = (
+                    f"{file_info}\n\n--- KULLANICI SORUSU ---\n{active_prompt}" if file_info else active_prompt
+                )
+
+            messages.append(
+                {
+                    "id": str(uuid.uuid4()),
+                    "role": "user",
+                    "content": user_content_structure,
+                }
+            )
+            persist_sessions()
+
+            with st.chat_message("user"):
+                st.markdown(active_prompt)
+                if has_image:
+                    st.image(image_payload_data["image_url"]["url"], width=300)
+        else:
+            if isinstance(pending_regen_idx, int) and 0 <= pending_regen_idx < len(messages):
+                regen_content = messages[pending_regen_idx].get("content", "")
+                if isinstance(regen_content, list):
+                    has_image = any(
+                        isinstance(p, dict) and p.get("type") == "image_url" for p in regen_content
+                    )
 
         with st.chat_message("assistant"):
             headers = {
@@ -781,8 +881,8 @@ if prompt:
             }
             api_messages = build_api_messages(system_prompt, messages, limit=6)
 
-            if web_enabled and not is_image_mode and not has_image and should_fetch_web(prompt):
-                web_ctx = fetch_fast_web_context(prompt)
+            if web_enabled and not is_image_mode and not has_image and should_fetch_web(active_prompt):
+                web_ctx = fetch_fast_web_context(active_prompt)
                 if web_ctx and api_messages:
                     last_user_msg = api_messages[-1]
                     if isinstance(last_user_msg.get("content"), str):
@@ -796,14 +896,20 @@ if prompt:
             errors = []
 
             if is_image_mode:
-                img_url = build_image_url(prompt)
+                img_url = build_image_url(active_prompt)
                 try:
                     st.image(img_url, caption="Yiğit AI Tarafından Üretildi", width=540)
                 except Exception:
                     st.warning("Görsel şu an görüntülenemedi.")
-                caption_text = f"'{prompt}' isteği için görsel hazırlandı."
+                caption_text = f"'{active_prompt}' isteği için görsel hazırlandı."
                 new_msg_id = str(uuid.uuid4())
-                messages.append({"id": new_msg_id, "role": "assistant", "content": {"text": caption_text, "generated_image": img_url}})
+                messages.append(
+                    {
+                        "id": new_msg_id,
+                        "role": "assistant",
+                        "content": {"text": caption_text, "generated_image": img_url},
+                    }
+                )
                 persist_sessions()
                 if auto_speak:
                     st.session_state.last_spoken_id = new_msg_id
@@ -828,7 +934,7 @@ if prompt:
                         errors.append(f"{route_model} -> {e}")
 
                 if success and response_text:
-                    clean_reply, used_guard = sanitize_reply(response_text, prompt)
+                    clean_reply, used_guard = sanitize_reply(response_text, active_prompt)
                     if used_guard:
                         st.warning("Bozuk çeviri/halüsinasyon filtresi tetiklendi; güvenli yedek yanıt gösterildi.")
                         st.markdown(clean_reply)
