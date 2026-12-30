@@ -25,12 +25,13 @@ api_key = st.secrets.get("OPENROUTER_API_KEY", "") or os.getenv("OPENROUTER_API_
 MODEL_REGISTRY = {
     "AI explorer 1": [
         "openrouter/free",
-        "qwen/qwen-2.5-72b-instruct:free",
-        "qwen/qwen-2.5-7b-instruct:free",
+        "meta-llama/llama-3.3-70b-instruct:free",
+        "mistralai/mistral-small-3.1-24b-instruct:free",
+        "google/gemma-3-27b-it:free",
     ],
     "Yiğit Bling 1": [
         "openrouter/free",
-        "meta-llama/llama-3.3-70b-instruct:free",
+        "deepseek/deepseek-r1-0528:free",
         "meta-llama/llama-3.2-11b-vision-instruct:free",
     ],
 }
@@ -55,6 +56,10 @@ BAD_REPLY_PATTERNS = [
     r"\bgrupün\b",
     r"\btanıtkakma\b",
     r"elektrik elementlerini",
+    r"\btalibeyim\b",
+    r"\bzaslı\b",
+    r"lojik sendromları",
+    r"\bneğin\b",
     r"\b\w*['’](?:ını|ini|unu|ünü)\b",
 ]
 BAD_REPLY_RE = re.compile("|".join(BAD_REPLY_PATTERNS), re.IGNORECASE)
@@ -276,7 +281,7 @@ def build_export_payloads(serialized_sessions, active_session_id):
     return active_json, all_json, active_txt
 
 
-def build_api_messages(system_prompt, messages, limit=6):
+def build_api_messages(system_prompt, messages, limit=4):
     api_msgs = [{"role": "system", "content": system_prompt}]
     for m in messages[-limit:]:
         role = m.get("role", "user")
@@ -289,7 +294,18 @@ def build_api_messages(system_prompt, messages, limit=6):
     return api_msgs
 
 
-def stream_openrouter_response(route_model, headers, api_messages, temperature, max_tokens=1600):
+def is_explicit_image_request(prompt_text: str, ai_mode: str) -> bool:
+    p = (prompt_text or "").strip().lower()
+    if len(p) > 260 or "import " in p or "def " in p or "st." in p:
+        return False
+    keywords = [
+        "görsel üret", "resim çiz", "görsel çiz", "resim oluştur",
+        "görsel oluştur", "çiz", "bana bir görsel", "bir resim",
+    ]
+    return ai_mode == "🎨 Görsel Üretme" or any(k in p for k in keywords)
+
+
+def stream_openrouter_response(route_model, headers, api_messages, temperature, max_tokens=3000):
     payload = {
         "model": route_model,
         "messages": api_messages,
@@ -302,7 +318,7 @@ def stream_openrouter_response(route_model, headers, api_messages, temperature, 
         headers=headers,
         json=payload,
         stream=True,
-        timeout=30,
+        timeout=45,
     ) as resp:
         if resp.status_code != 200:
             raise RuntimeError(f"HTTP {resp.status_code}")
@@ -464,6 +480,9 @@ if (
 
 if "last_spoken_id" not in st.session_state:
     st.session_state.last_spoken_id = ""
+
+if "dead_models" not in st.session_state:
+    st.session_state.dead_models = set()
 
 
 def persist_sessions():
@@ -760,8 +779,7 @@ if active_prompt:
         if len(messages) == 0:
             active_session["title"] = active_prompt.strip()[:28] or "Yeni Sohbet"
 
-        image_keywords = ["görsel üret", "resim çiz", "görsel çiz", "resim oluştur", "görsel oluştur"]
-        is_image_mode = ai_mode == "🎨 Görsel Üretme" or any(k in active_prompt.lower() for k in image_keywords)
+        is_image_mode = is_explicit_image_request(active_prompt, ai_mode)
 
         has_image = False
         if not is_regen:
@@ -803,9 +821,10 @@ if active_prompt:
                 "Content-Type": "application/json",
                 "X-Title": "Yigit AI Streamlit",
             }
-            api_messages = build_api_messages(system_prompt, messages, limit=6)
+            api_messages = build_api_messages(system_prompt, messages, limit=4)
 
-            candidate_models = MODEL_REGISTRY.get(selected_model_label, MODEL_REGISTRY["AI explorer 1"])
+            registry_models = MODEL_REGISTRY.get(selected_model_label, MODEL_REGISTRY["AI explorer 1"])
+            candidate_models = [m for m in registry_models if m not in st.session_state.dead_models] or registry_models
             success = False
             response_text = ""
             errors = []
@@ -838,7 +857,7 @@ if active_prompt:
                                 headers,
                                 api_messages,
                                 temperature,
-                                max_tokens=1600,
+                                max_tokens=3000,
                             )
                         )
                         response_text = str(streamed or "").strip()
@@ -846,7 +865,10 @@ if active_prompt:
                             success = True
                             break
                     except Exception as e:
-                        errors.append(f"{route_model} -> {e}")
+                        err_str = str(e)
+                        errors.append(f"{route_model} -> {err_str}")
+                        if "HTTP 404" in err_str:
+                            st.session_state.dead_models.add(route_model)
 
                 if success and response_text:
                     clean_reply, used_guard = sanitize_reply(response_text, active_prompt)
