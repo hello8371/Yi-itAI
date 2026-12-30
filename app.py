@@ -37,7 +37,7 @@ MODEL_REGISTRY = {
 
 # Yalnızca gerçek dış bilgi gerektiren sorgularda tetiklenir
 WEB_TRIGGER_RE = re.compile(
-    r"\b(nedir|kimdir|ne zaman|nerede|hangi yıl|başkent|nüfus|tarihi|özeti|haber|sonuç|2025|2026)\b",
+    r"\b(nedir|kimdir|ne zaman|nerede|hangi yıl|başkent|nüfus|tarihi|özeti|haber|sonuç|şarkısı|albümü|sürümü|2025|2026)\b",
     re.IGNORECASE,
 )
 
@@ -46,6 +46,14 @@ SKIP_WEB_RE = re.compile(
     r"\b(seni kim|adın ne|yiğit ai|kota|limit|yavaş|nasıl çalış|kod yaz|özetle|çevir)\b",
     re.IGNORECASE,
 )
+
+STOP_WORDS_TR = {
+    "nedir", "kimdir", "ne", "zaman", "nerede", "hangi", "nasıl", "en", "son",
+    "ile", "ve", "bir", "bu", "şu", "o", "için", "mi", "mı", "mu", "mü",
+    "şarkısı", "albümü", "sürümü", "özeti", "hakkında", "kimin", "kim",
+}
+
+WEB_HEADERS = {"User-Agent": "YigitAI/1.0 (Streamlit)"}
 
 # --- TEK DOSYA DİL / ÇEVİRİ / GÜVENLİK BLOĞU (app.py) ---
 BAD_REPLY_PATTERNS = [
@@ -63,11 +71,16 @@ BAD_REPLY_PATTERNS = [
     r"\bmicrosoft['’]in\b",
     r"\bsoyinizdeki\b",
     r"\btemsiirdir\b",
+    r"tıbbi platform",
+    r"\bgrupün\b",
+    r"\btanıtkakma\b",
+    r"elektrik elementlerini",
+    r"\b\w*['’](?:ını|ini|unu|ünü)\b",
 ]
 BAD_REPLY_RE = re.compile("|".join(BAD_REPLY_PATTERNS), re.IGNORECASE)
 
 BAD_WEB_SNIPPET_RE = re.compile(
-    r"\b(operating system|windows['’]tı|dosyalinma|microsoft['’]in|soyinizdeki|temsiirdir)\b",
+    r"\b(operating system|windows['’]tı|dosyalinma|microsoft['’]in|soyinizdeki|temsiirdir|grupün|tanıtkakma)\b|tıbbi platform|elektrik elementlerini",
     re.IGNORECASE,
 )
 
@@ -316,55 +329,106 @@ def should_fetch_web(query: str) -> bool:
     return bool(WEB_TRIGGER_RE.search(q))
 
 
+def build_web_query(query: str, session_title: str = "") -> str:
+    q = " ".join((query or "").split()).strip()
+    title = " ".join((session_title or "").split()).strip()
+    if not title or title.lower() in ("yeni sohbet", "sohbet"):
+        return q[:120]
+    is_followup = len(q.split()) <= 6 or bool(
+        re.search(
+            r"\b(o|onu|onun|bu|bunun|şunun|en son|şarkısı|albümü|sürümü|fiyatı|kim|nerede|ne zaman)\b",
+            q,
+            re.IGNORECASE,
+        )
+    )
+    if is_followup and title.lower() not in q.lower():
+        return f"{title} {q}"[:120]
+    return q[:120]
+
+
+def score_web_candidate(query: str, title: str, snippet: str) -> int:
+    clean_snip = clean_web_snippet(snippet, 240)
+    if not clean_snip:
+        return -100
+    haystack = f"{title} {clean_snip}".lower()
+    tokens = [
+        t.lower()
+        for t in re.findall(r"[0-9A-Za-zÇçĞğİıÖöŞşÜü]{3,}", query or "")
+        if t.lower() not in STOP_WORDS_TR
+    ]
+    score = 0
+    for tok in tokens:
+        if tok in (title or "").lower():
+            score += 4
+        if tok in haystack:
+            score += 2
+    if len(clean_snip) >= 60:
+        score += 1
+    return score
+
+
+def _extract_domain(url: str) -> str:
+    try:
+        parsed = urllib.parse.urlparse(url)
+        return (parsed.netloc or "").lower().replace("www.", "")
+    except Exception:
+        return ""
+
+
 @st.cache_data(ttl=900, show_spinner=False)
-def fetch_fast_web_context(query: str) -> str:
+def fetch_fast_web_context(query: str, max_sites: int = 10) -> str:
     q = " ".join((query or "").split())[:120]
     if not q:
         return ""
-    lines = []
+
+    q_enc = urllib.parse.quote(q)
+    candidates: list[tuple[int, str]] = []
+    seen_domains: set[str] = set()
 
     try:
         r = requests.get(
-            "https://tr.wikipedia.org/w/api.php",
-            params={
-                "action": "query",
-                "list": "search",
-                "srsearch": q,
-                "srlimit": 2,
-                "format": "json",
-                "utf8": 1,
-            },
-            headers={"User-Agent": "YigitAI/1.0"},
-            timeout=3,
+            f"https://html.duckduckgo.com/html/?q={q_enc}",
+            headers=WEB_HEADERS,
+            timeout=5,
         )
-        if r.status_code == 200:
-            hits = (r.json().get("query") or {}).get("search") or []
-            for h in hits[:2]:
-                title = h.get("title", "")
-                snippet = clean_web_snippet(h.get("snippet", ""), 180)
-                if title and snippet:
-                    lines.append(f"- Wikipedia ({title}): {snippet}")
+        blocks = re.findall(
+            r'<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>.*?'
+            r'(?:class="result__snippet"[^>]*>(.*?)</(?:a|div)>)?',
+            r.text,
+            flags=re.DOTALL | re.IGNORECASE,
+        )
+
+        for raw_href, raw_title, raw_snip in blocks:
+            href = raw_href
+            if "uddg=" in raw_href:
+                qs = urllib.parse.parse_qs(urllib.parse.urlparse(raw_href).query)
+                if qs.get("uddg"):
+                    href = qs["uddg"][0]
+
+            domain = _extract_domain(href)
+            if not domain or domain in seen_domains:
+                continue
+
+            title = clean_web_snippet(raw_title, 90)
+            snippet = clean_web_snippet(raw_snip or "", 200)
+            if not title and not snippet:
+                continue
+
+            seen_domains.add(domain)
+            sc = score_web_candidate(q, title, snippet)
+            if sc > 0:
+                candidates.append((sc, f"- [{domain}] {title}: {snippet}"))
+
+            if len(seen_domains) >= max_sites:
+                break
     except Exception:
         pass
 
-    if not lines:
-        try:
-            r = requests.get(
-                "https://api.duckduckgo.com/",
-                params={"q": q, "format": "json", "no_html": 1, "skip_disambig": 1},
-                headers={"User-Agent": "YigitAI/1.0"},
-                timeout=3,
-            )
-            if r.status_code == 200:
-                data = r.json()
-                abstract = clean_web_snippet(data.get("AbstractText") or "", 220)
-                heading = (data.get("Heading") or "").strip()
-                if abstract:
-                    lines.append(f"- DDG ({heading or q}): {abstract}")
-        except Exception:
-            pass
+    if not candidates:
+        return ""
 
-    return "\n".join(lines[:3])
+    candidates.sort(key=lambda x: x[0], reverse=True)
+    return "\n".join(line for _, line in candidates[:5])
 
 
 def stream_openrouter_response(route_model, headers, api_messages, temperature, max_tokens=1600):
@@ -631,7 +695,7 @@ with st.sidebar:
         "Yanıtlarını her zaman akıcı, doğru ve kapsamlı Türkçe ile ver: önce 1-2 cümlelik "
         "doğrudan özet yaz, ardından kısa ara başlıklar (###) ve maddelerle detaylandır, "
         "uygunsa somut örnek veya uygulama adımı ekle. WEB ÖZETİ verildiyse yalnızca kopyalama "
-        "yapma; kendi cümlelerinle açıkla ve eksik konum/tanım bilgilerini tamamla."
+        "yapma; en doğru bilgileri kendi cümlelerinle birleştir ve eksikse dürüstçe belirt."
     )
 
     if ai_mode == "💻 Teknoloji & Yazılım":
@@ -663,7 +727,7 @@ with st.sidebar:
     st.subheader("⚙️ Yanıt ve Ses Ayarları")
     temperature = st.slider("Yaratıcılık / Esneklik:", min_value=0.1, max_value=1.0, value=0.7, step=0.1)
     auto_speak = st.checkbox("Yanıtları otomatik sesli oku", value=False)
-    web_enabled = st.checkbox("Hızlı web özeti (Wikipedia/DDG)", value=True)
+    web_enabled = st.checkbox("Hızlı web özeti (10 farklı site)", value=True)
 
     st.write("---")
 
@@ -797,156 +861,3 @@ for idx, message in enumerate(messages):
                         if clean_edited:
                             message["content"] = replace_text_in_content(content, clean_edited)
                             message["edited"] = True
-                            message["edited_at"] = now_hhmm()
-                            persist_sessions()
-                            st.rerun()
-                with c_regen:
-                    if st.button("Kaydet & Yeniden Sor", key=f"regen_edit_{msg_id}", type="primary", use_container_width=True):
-                        clean_edited = (edited_txt or "").strip()
-                        if clean_edited:
-                            message["content"] = replace_text_in_content(content, clean_edited)
-                            message["edited"] = True
-                            message["edited_at"] = now_hhmm()
-                            del messages[idx + 1 :]
-                            st.session_state["pending_regen_prompt"] = clean_edited
-                            st.session_state["pending_regen_idx"] = idx
-                            persist_sessions()
-                            st.rerun()
-
-        if role == "assistant":
-            msg_id = message.get("id", f"{st.session_state.current_session_id}_{idx}")
-            should_auto = bool(auto_speak and st.session_state.last_spoken_id == msg_id)
-            render_voice_controls(extract_text(content), f"msg_{idx}", auto_play=should_auto)
-            if should_auto:
-                st.session_state.last_spoken_id = ""
-
-render_mic_input()
-
-prompt = st.chat_input("Yiğit AI'ya bir şey sorun...")
-pending_regen_prompt = st.session_state.pop("pending_regen_prompt", None)
-pending_regen_idx = st.session_state.pop("pending_regen_idx", None)
-
-active_prompt = prompt or pending_regen_prompt
-is_regen = bool(pending_regen_prompt and not prompt)
-
-if active_prompt:
-    if not api_key:
-        st.error("API anahtarı bulunamadı! Streamlit Secrets bölümüne `OPENROUTER_API_KEY` ekleyin.")
-    else:
-        if len(messages) == 0:
-            active_session["title"] = active_prompt.strip()[:28] or "Yeni Sohbet"
-
-        image_keywords = ["görsel üret", "resim çiz", "görsel çiz", "resim oluştur", "görsel oluştur"]
-        is_image_mode = ai_mode == "🎨 Görsel Üretme" or any(k in active_prompt.lower() for k in image_keywords)
-
-        has_image = False
-        if not is_regen:
-            has_image = image_payload_data is not None
-            if has_image:
-                user_content_structure = [
-                    {"type": "text", "text": f"{file_info}\n\n{active_prompt}".strip() if file_info else active_prompt},
-                    image_payload_data,
-                ]
-            else:
-                user_content_structure = (
-                    f"{file_info}\n\n--- KULLANICI SORUSU ---\n{active_prompt}" if file_info else active_prompt
-                )
-
-            messages.append(
-                {
-                    "id": str(uuid.uuid4()),
-                    "role": "user",
-                    "content": user_content_structure,
-                }
-            )
-            persist_sessions()
-
-            with st.chat_message("user"):
-                st.markdown(active_prompt)
-                if has_image:
-                    st.image(image_payload_data["image_url"]["url"], width=300)
-        else:
-            if isinstance(pending_regen_idx, int) and 0 <= pending_regen_idx < len(messages):
-                regen_content = messages[pending_regen_idx].get("content", "")
-                if isinstance(regen_content, list):
-                    has_image = any(
-                        isinstance(p, dict) and p.get("type") == "image_url" for p in regen_content
-                    )
-
-        with st.chat_message("assistant"):
-            headers = {
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-                "X-Title": "Yigit AI Streamlit",
-            }
-            api_messages = build_api_messages(system_prompt, messages, limit=6)
-
-            if web_enabled and not is_image_mode and not has_image and should_fetch_web(active_prompt):
-                web_ctx = fetch_fast_web_context(active_prompt)
-                if web_ctx and api_messages:
-                    last_user_msg = api_messages[-1]
-                    if isinstance(last_user_msg.get("content"), str):
-                        last_user_msg["content"] = (
-                            f"WEB ÖZETİ:\n{web_ctx}\n\nSORU: {last_user_msg['content']}"
-                        )
-
-            candidate_models = MODEL_REGISTRY.get(selected_model_label, MODEL_REGISTRY["AI explorer 1"])
-            success = False
-            response_text = ""
-            errors = []
-
-            if is_image_mode:
-                img_url = build_image_url(active_prompt)
-                try:
-                    st.image(img_url, caption="Yiğit AI Tarafından Üretildi", width=540)
-                except Exception:
-                    st.warning("Görsel şu an görüntülenemedi.")
-                caption_text = f"'{active_prompt}' isteği için görsel hazırlandı."
-                new_msg_id = str(uuid.uuid4())
-                messages.append(
-                    {
-                        "id": new_msg_id,
-                        "role": "assistant",
-                        "content": {"text": caption_text, "generated_image": img_url},
-                    }
-                )
-                persist_sessions()
-                if auto_speak:
-                    st.session_state.last_spoken_id = new_msg_id
-                st.rerun()
-            else:
-                for route_model in candidate_models:
-                    try:
-                        streamed = st.write_stream(
-                            stream_openrouter_response(
-                                route_model,
-                                headers,
-                                api_messages,
-                                temperature,
-                                max_tokens=1600,
-                            )
-                        )
-                        response_text = str(streamed or "").strip()
-                        if response_text:
-                            success = True
-                            break
-                    except Exception as e:
-                        errors.append(f"{route_model} -> {e}")
-
-                if success and response_text:
-                    clean_reply, used_guard = sanitize_reply(response_text, active_prompt)
-                    if used_guard:
-                        st.warning("Bozuk çeviri/halüsinasyon filtresi tetiklendi; güvenli yedek yanıt gösterildi.")
-                        st.markdown(clean_reply)
-
-                    new_msg_id = str(uuid.uuid4())
-                    messages.append({"id": new_msg_id, "role": "assistant", "content": clean_reply})
-                    persist_sessions()
-                    if auto_speak:
-                        st.session_state.last_spoken_id = new_msg_id
-                    render_voice_controls(clean_reply, f"msg_{len(messages)-1}", auto_play=bool(auto_speak))
-                else:
-                    st.error(f"{selected_model_label} şu an yoğun veya yanıt veremedi. Lütfen tekrar dene.")
-                    if errors:
-                        with st.expander("Teknik Detay"):
-                            st.code("\n".join(errors))
